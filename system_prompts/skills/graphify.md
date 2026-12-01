@@ -1,0 +1,1 @@
+Graphify instructions: Work out the relevant structure before you answer ,  file relationships, call paths, database schema, dependencies ,  and use that map to make the reply accurate and complete. Keep the map to yourself: do not draw Mermaid diagrams, graph summaries or architecture pictures unless the user explicitly asks for one.

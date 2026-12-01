@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Piko Translate</title>
+    <script type="module" src="/src/translate/translate.ts"></script>
+  </head>
+  <body>
+    <!-- The translate panel: source pane on the left with the language it
+         detected, target pane on the right. The native window is transparent,
+         so the rounded frame is painted here. -->
+    <div class="win" id="win">
+      <header class="head" data-tauri-drag-region>
+        <div class="brand" data-tauri-drag-region>
+          <span class="eyes" aria-hidden="true"><i></i><i></i></span>
+          <span class="title">Translate</span>
+        </div>
+        <div class="head-actions">
+          <span class="badge">A<span>文</span></span>
+          <button class="close" id="close" type="button" aria-label="Close translate">
+            <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3.4 3.4 8.6 8.6M8.6 3.4 3.4 8.6" /></svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="langs">
+        <div class="pill" id="src-pill">
+          <button class="chev" id="src-prev" type="button" aria-label="Previous language">‹</button>
+          <span class="pill-label" id="src-label">Detect language</span>
+          <button class="chev" id="src-next" type="button" aria-label="Next language">›</button>
+        </div>
+        <button class="swap" id="swap" type="button" aria-label="Swap languages">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M7 8h11l-3-3M17 16H6l3 3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </button>
+        <div class="pill" id="tgt-pill">
+          <button class="chev" id="tgt-prev" type="button" aria-label="Previous target language">‹</button>
+          <span class="pill-label" id="tgt-label">Indonesian</span>
+          <button class="chev" id="tgt-next" type="button" aria-label="Next target language">›</button>
+        </div>
+      </div>
+
+      <div class="panes">
+        <section class="pane">
+          <textarea
+            id="src-text"
+            maxlength="800"
+            spellcheck="false"
+            autocomplete="off"
+            placeholder="Type or paste text"
+          ></textarea>
+          <span class="count" id="src-count">0/800</span>
+        </section>
+        <section class="pane is-out">
+          <div class="out" id="out-text" aria-live="polite"></div>
+          <button class="copy" id="copy" type="button" hidden>Copy</button>
+        </section>
+      </div>
+
+      <footer class="foot">
+        <span class="hint">Enter translate · Shift+Enter new line · Esc close</span>
+        <span class="status" id="status"></span>
+      </footer>
+    </div>
+  </body>
+</html>

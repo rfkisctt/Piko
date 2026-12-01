@@ -1,0 +1,10 @@
+- generic [ref=f9e3]:
+  - button [aria-hidden]:
+    - generic [aria-hidden]:
+      - generic: 05:00
+    - generic: 23:52
+  - generic [ref=f9e225]:
+    - textbox "Ask Piko anything..." [active] [ref=f9e229]
+    - button "Attach a file" [ref=f9e230] [cursor=pointer]
+    - button "Chat history" [ref=f9e233] [cursor=pointer]
+    - button "Send to Piko" [ref=f9e236] [cursor=pointer]

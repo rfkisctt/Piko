@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "ocr-overlay",
+  "description": "Core event subscription for the fullscreen OCR overlay window",
+  "windows": ["ocr"],
+  "permissions": ["core:default"]
+}

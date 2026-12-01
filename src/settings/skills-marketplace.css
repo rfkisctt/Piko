@@ -1,0 +1,476 @@
+/* Skills & MCP marketplace — same material as the rest of Piko Settings.
+   Uppercase group labels, one flat card per group, hairline-separated rows
+   (the hairline comes from `.row + .row::before` in settings.css, never from a
+   border). Live counts keep a shimmer skeleton until the registry answers. */
+
+.mk-marketplace {
+  display: block;
+}
+
+/* ── segmented controls (view switch + ranking tabs) ───────────────── */
+
+.mk-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  flex: 0 0 auto;
+  padding: 2px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.065);
+  box-shadow: inset 0 0.5px 1.5px rgba(0, 0, 0, 0.24);
+}
+
+.mk-seg-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 10px;
+  border-radius: 6.5px;
+  font-size: 11px;
+  font-weight: 550;
+  letter-spacing: -0.004em;
+  color: var(--text-2);
+  white-space: nowrap;
+  transition: color 180ms ease, background 180ms ease;
+}
+
+.mk-seg-btn:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.mk-seg-btn.is-on {
+  color: #fff;
+  font-weight: 600;
+  background: linear-gradient(180deg, #5a5a60, #46464c);
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.28),
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.22);
+}
+
+.mk-count {
+  min-width: 20px;
+  font-size: 9.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+  color: var(--text-3);
+  text-align: center;
+}
+
+.mk-seg-btn.is-on .mk-count {
+  color: rgba(255, 255, 255, 0.72);
+}
+
+/* Count chips reserve their width while the request is in flight, so the
+   segmented control does not jump when the real total lands. */
+.mk-count.is-skeleton {
+  display: inline-block;
+  width: 24px;
+  height: 10px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.1);
+  animation: mkPulse 1.2s ease-in-out infinite;
+}
+
+/* ── header, search and filter rows ────────────────────────────────── */
+
+.mk-head-row,
+.mk-tabs-row {
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.mk-head-row {
+  align-items: flex-start;
+  padding-top: 11px;
+  padding-bottom: 11px;
+}
+
+.mk-head-row .row-text,
+.mk-tabs-row .row-text {
+  flex: 1 1 240px;
+}
+
+.mk-tabs-row {
+  padding-bottom: 11px;
+}
+
+.mk-search-row {
+  gap: 0;
+  padding-top: 9px;
+  padding-bottom: 9px;
+}
+
+.mk-search-field {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  align-items: center;
+}
+
+/* The field is the settings input with room for the clear button, so it
+   inherits that fill and focus ring instead of drawing its own box. */
+.mk-search-field .row-input {
+  width: 100%;
+  padding-right: 32px;
+}
+
+.mk-search-clear {
+  position: absolute;
+  right: 5px;
+  top: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 5px;
+  border-radius: 6px;
+  transform: translateY(-50%);
+  color: var(--text-3);
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.mk-search-clear[hidden] {
+  display: none;
+}
+
+.mk-search-clear:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text);
+}
+
+.mk-search-clear svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* The category filter is the drawn dropdown every other pane uses; the row
+   only has to keep it from stretching. */
+.mk-filter-row .row-text {
+  flex: 1 1 160px;
+}
+
+/* ── list rows ─────────────────────────────────────────────────────── */
+
+.mk-list {
+  overflow: hidden;
+}
+
+.mk-row {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) 60px auto;
+  align-items: center;
+  gap: 12px;
+  /* matches .row in settings.css so rows line up with every other pane */
+  min-height: 45px;
+  padding: 8px 16px;
+}
+
+.mk-row .row-text {
+  gap: 2px;
+}
+
+.mk-row .row-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mk-row .row-desc {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mk-row-link {
+  color: inherit;
+  text-decoration: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mk-row-link:hover {
+  color: #fff;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.mk-rank {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+  text-align: center;
+}
+
+.mk-rank-dot::before,
+.mk-rank-error,
+.mk-rank-empty {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mk-rank-dot::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--green);
+  box-shadow: 0 0 0 2px rgba(51, 201, 90, 0.16);
+}
+
+.mk-rank-error {
+  width: 18px;
+  height: 18px;
+  margin: 0 auto;
+  border-radius: 50%;
+  background: rgba(255, 69, 58, 0.16);
+  color: #ff8a84;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.mk-rank-empty {
+  color: var(--text-3);
+}
+
+.mk-stat {
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.mk-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  min-width: 64px;
+}
+
+.mk-chip {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-3);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.mk-install-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: 62px;
+  height: 26px;
+  padding: 0 12px;
+  border-radius: 7px;
+  background: rgba(10, 132, 255, 0.18);
+  color: #6bb6ff;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: -0.004em;
+  white-space: nowrap;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.mk-install-btn:hover {
+  background: rgba(10, 132, 255, 0.3);
+}
+
+.mk-remove-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 5px;
+  border-radius: 6px;
+  color: var(--text-3);
+  opacity: 0.55;
+  transition: background 140ms ease, color 140ms ease, opacity 140ms ease;
+}
+
+.mk-row:hover .mk-remove-btn,
+.mk-remove-btn:focus-visible {
+  opacity: 1;
+}
+
+.mk-remove-btn:hover {
+  background: rgba(255, 69, 58, 0.16);
+  color: #ff8a84;
+}
+
+.mk-remove-btn svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* ── loading, empty, error ─────────────────────────────────────────── */
+
+/* One shimmer bar; the skeleton row below arranges them in the same four
+   columns the real row uses, so nothing shifts when the data lands. */
+.mk-skel {
+  display: inline-block;
+  border-radius: 5px;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.05) 20%,
+    rgba(255, 255, 255, 0.11) 40%,
+    rgba(255, 255, 255, 0.05) 60%
+  );
+  background-size: 300% 100%;
+  animation: mkShimmer 1.4s ease infinite;
+}
+
+.mk-rank-skel {
+  width: 18px;
+  height: 10px;
+  justify-self: center;
+}
+
+.mk-line-skel {
+  height: 9px;
+}
+
+.mk-line-skel.is-wide {
+  width: 58%;
+  max-width: 230px;
+}
+
+.mk-line-skel.is-narrow {
+  width: 34%;
+  max-width: 150px;
+  height: 8px;
+  opacity: 0.75;
+}
+
+.mk-stat-skel {
+  width: 30px;
+  height: 9px;
+  justify-self: end;
+}
+
+.mk-action-skel {
+  width: 58px;
+  height: 22px;
+  justify-self: end;
+}
+
+.mk-skeleton {
+  pointer-events: none;
+}
+
+.mk-empty-row,
+.mk-error-row {
+  min-height: 58px;
+}
+
+.mk-empty-row .row-name,
+.mk-error-row .row-name {
+  white-space: normal;
+}
+
+.mk-empty-row .row-desc,
+.mk-error-row .row-desc {
+  white-space: normal;
+}
+
+.mk-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 14px;
+  text-align: center;
+}
+
+.mk-sentinel {
+  height: 1px;
+}
+
+@keyframes mkShimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+
+@keyframes mkPulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+/* ── narrow settings window ────────────────────────────────────────── */
+
+@media (max-width: 700px) {
+  .mk-head-row,
+  .mk-tabs-row {
+    align-items: flex-start;
+    gap: 8px;
+  }
+
+  .mk-head-row .mk-seg,
+  .mk-tabs-row .mk-seg {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+
+  .mk-row {
+    grid-template-columns: 24px minmax(0, 1fr) auto;
+    gap: 9px;
+    padding: 9px 12px;
+  }
+
+  /* The real row drops its stat column here; the skeleton must drop the
+     matching bar too, or its action bar wraps onto a second line. */
+  .mk-row .mk-stat,
+  .mk-row .mk-stat-skel {
+    display: none;
+  }
+
+  .mk-action {
+    min-width: 46px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mk-skel,
+  .mk-count.is-skeleton {
+    animation: none;
+  }
+
+  .mk-seg-btn,
+  .mk-install-btn,
+  .mk-remove-btn,
+  .mk-search-clear {
+    transition-duration: 1ms;
+  }
+}

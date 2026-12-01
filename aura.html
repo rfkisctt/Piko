@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Piko Agent Aura</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: transparent;
+      }
+    </style>
+  </head>
+  <body>
+    <!-- Demo wallpaper: only painted when aura.html is opened with ?demo, so
+         the glow can be inspected in a normal browser. In the app the window
+         is transparent and the desktop shows through. -->
+    <div class="demo-desktop" aria-hidden="true">
+      <div class="demo-window">
+        <span class="demo-dot"></span><span class="demo-dot"></span><span class="demo-dot"></span>
+        <span class="demo-line" style="width: 46%"></span>
+        <span class="demo-line" style="width: 68%"></span>
+        <span class="demo-line" style="width: 34%"></span>
+        <span class="demo-code" style="width: 52%"></span>
+        <span class="demo-code" style="width: 40%"></span>
+      </div>
+    </div>
+    <div class="aura is-off" id="aura" data-state="working" aria-hidden="true">
+      <span class="aura-edge"></span>
+      <span class="aura-haze"></span>
+    </div>
+    <!-- Piko's own agent pointer. agent-desktop's cursor overlay is macOS-only,
+         so this is what shows where the agent is about to act; it is painted,
+         never delivered as input. -->
+    <div class="agent-cursor" id="agent-cursor" data-active="false" data-status="idle" aria-hidden="true">
+      <span class="agent-cursor-trail" aria-hidden="true"></span>
+      <span class="agent-cursor-ripple" aria-hidden="true"></span>
+      <span class="agent-cursor-arrow">
+        <svg width="25" height="27" viewBox="0 0 50 54" fill="none" aria-hidden="true" focusable="false" shape-rendering="geometricPrecision">
+          <path
+            d="M42.6817 41.1495L27.5103 6.79925C26.7269 5.02557 24.2082 5.02558 23.3927 6.79925L7.59814 41.1495C6.75833 42.9759 8.52712 44.8902 10.4125 44.1954L24.3757 39.0496C24.8829 38.8627 25.4385 38.8627 25.9422 39.0496L39.8121 44.1954C41.6849 44.8902 43.4884 42.9759 42.6817 41.1495Z"
+            fill="var(--cursor-fill)"
+            stroke="var(--cursor-stroke)"
+            stroke-width="4.5"
+            stroke-linejoin="round"
+            stroke-linecap="round"
+          />
+        </svg>
+      </span>
+      <span class="agent-cursor-caret" aria-hidden="true"></span>
+      <span class="agent-cursor-label">Piko</span>
+    </div>
+    <script type="module" src="/src/aura/aura.ts"></script>
+  </body>
+</html>

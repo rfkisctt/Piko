@@ -1,0 +1,230 @@
+- generic [ref=f6e3]:
+  - button [aria-hidden]:
+    - generic [aria-hidden]:
+      - generic: 05:00
+    - generic: 10:36
+    - generic [aria-hidden]:
+      - generic:
+        - generic:
+          - generic: ♪
+          - generic: we fold the summer light
+          - generic: into paper birds tonight
+          - generic: and send them through the sky
+          - generic: to find you by the sea
+          - generic: every wing a little song
+          - generic: that carries us along
+          - generic: and when the morning comes
+          - generic: we'll be paper, light and young
+          - generic: folded in the quiet blue
+          - generic: a little sky for two
+  - generic [ref=f6e29]:
+    - banner:
+      - generic:
+        - generic [aria-hidden]:
+          - generic: 70%
+        - generic: Tue 17 Nov 2026
+        - generic: 10:36
+    - generic [ref=f6e31]:
+      - region "Now playing" [ref=f6e32]:
+        - generic [ref=f6e33]:
+          - img "Paper Sky artwork" [ref=f6e36]
+          - generic [ref=f6e39]:
+            - heading "Paper Sky" [level=1] [ref=f6e40]
+            - paragraph [ref=f6e41]: Lumen Coast
+        - generic [ref=f6e43]:
+          - generic [ref=f6e44]:
+            - generic [ref=f6e45]: 2:37
+            - button "Seek" [ref=f6e46] [cursor=pointer]
+            - generic [ref=f6e48]: "-0:35"
+          - generic [ref=f6e49]:
+            - button "Hide lyrics" [ref=f6e50] [cursor=pointer]
+            - generic [ref=f6e51]:
+              - button "Previous" [ref=f6e52] [cursor=pointer]
+              - button "Pause" [ref=f6e53] [cursor=pointer]
+              - button "Next" [ref=f6e55] [cursor=pointer]
+        - generic [ref=f6e58]:
+          - generic [ref=f6e59]: ♪
+          - button [ref=f6e60] [cursor=pointer]: we fold the summer light
+          - button [ref=f6e61] [cursor=pointer]: into paper birds tonight
+          - button [ref=f6e62] [cursor=pointer]: and send them through the sky
+          - button [ref=f6e63] [cursor=pointer]: to find you by the sea
+          - button [ref=f6e64] [cursor=pointer]: every wing a little song
+          - button [ref=f6e65] [cursor=pointer]: that carries us along
+          - button [ref=f6e66] [cursor=pointer]: and when the morning comes
+          - button [ref=f6e67] [cursor=pointer]: we'll be paper, light and young
+          - button [ref=f6e68] [cursor=pointer]: folded in the quiet blue
+          - button [ref=f6e69] [cursor=pointer]: a little sky for two
+      - region [aria-hidden]:
+        - generic:
+          - generic:
+            - generic:
+              - generic:
+                - generic: Drop files here
+                - generic: They stay exactly where they are. Click to select, drag out to move.
+              - listbox:
+                - option:
+                  - generic:
+                    - button
+                    - button
+                  - generic: beach.jpg
+                  - generic: 2.3 MB
+                - option:
+                  - generic:
+                    - button
+                    - button
+                  - generic: Project files
+                  - generic: Folder
+                - option:
+                  - generic:
+                    - generic: TXT
+                    - button
+                    - button
+                  - generic: notes.txt
+                  - generic: 1.3 KB
+            - generic:
+              - generic: 3 items · drag out to move
+              - button
+          - generic:
+            - generic:
+              - generic: Clipboard
+              - button
+            - generic:
+              - generic [aria-hidden]: ⌘
+              - generic: Nothing copied yet
+              - generic: Copy anywhere, then click a card to paste it back.
+      - region [aria-hidden]:
+        - generic:
+          - generic:
+            - generic: Timer
+            - generic: 05:00
+            - generic:
+              - slider:
+                - generic [aria-hidden]:
+                  - generic: "10"
+                  - generic: "20"
+              - generic:
+                - generic:
+                  - generic: Ends
+                  - generic: 05:00
+                - generic:
+                  - generic: Elapsed
+                  - generic: 0:00
+          - generic:
+            - button: Start
+            - button [disabled]: Reset
+      - region [aria-hidden]:
+        - generic:
+          - generic:
+            - generic:
+              - generic: November 2026
+              - generic:
+                - button: ‹
+                - button: Today
+                - button: ›
+            - generic:
+              - generic:
+                - generic: M
+                - generic: T
+                - generic: W
+                - generic: T
+                - generic: F
+                - generic: S
+                - generic: S
+              - generic: "26"
+              - generic: "27"
+              - generic: "28"
+              - generic: "29"
+              - generic: "30"
+              - generic: "31"
+              - button: "1"
+              - button: "2"
+              - button: "3"
+              - button: "4"
+              - button: "5"
+              - button: "6"
+              - button: "7"
+              - button: "8"
+              - button: "9"
+              - button: "10"
+              - button: "11"
+              - button: "12"
+              - button: "13"
+              - button: "14"
+              - button: "15"
+              - button: "16"
+              - button: "17"
+              - button: "18"
+              - button: "19"
+              - button: "20"
+              - button: "21"
+              - button: "22"
+              - button: "23"
+              - button: "24"
+              - button: "25"
+              - button: "26"
+              - button: "27"
+              - button: "28"
+              - button: "29"
+          - generic:
+            - generic:
+              - generic: Today · TUE, 17 Nov
+              - button: +
+            - generic:
+              - generic:
+                - generic:
+                  - generic: Design Apple Dynamic Island
+                  - generic: Reminder
+              - generic:
+                - generic:
+                  - generic: Sync with core engineering team
+                  - generic: Reminder
+      - region [aria-hidden]:
+        - generic:
+          - generic:
+            - generic:
+              - generic:
+                - generic: Reminders
+                - generic: "2"
+              - button: Clear completed
+            - list:
+              - generic:
+                - button
+                - generic: Design Apple Dynamic Island
+                - button: ✕
+              - generic:
+                - button
+                - generic: Review quarterly sprint goals
+                - button: ✕
+              - generic:
+                - button
+                - generic: Sync with core engineering team
+                - button: ✕
+            - generic:
+              - generic [aria-hidden]: +
+              - textbox:
+                - /placeholder: Add a reminder…
+        - generic:
+          - generic:
+            - generic:
+              - generic:
+                - generic:
+                  - generic: 25:00
+                  - generic: Focus
+            - generic:
+              - tablist:
+                - button: Focus
+                - button: Break
+                - button: Long
+              - generic: Round 1 of 4
+              - generic:
+                - button:
+                  - generic: Start
+                - button
+    - generic [ref=f6e16]:
+      - button "Now playing" [ref=f6e70] [cursor=pointer]
+      - button "Shelf" [ref=f6e71] [cursor=pointer]
+      - button "Timer" [ref=f6e72] [cursor=pointer]
+      - button "Calendar" [ref=f6e73] [cursor=pointer]
+      - button "Reminders and focus" [ref=f6e74] [cursor=pointer]
+      - button "Settings" [ref=f6e75] [cursor=pointer]
+  - text: Translation

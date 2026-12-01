@@ -1,0 +1,12 @@
+- generic [ref=f3e3]:
+  - button "Open Piko" [ref=f3e4] [cursor=pointer]:
+    - generic [aria-hidden]:
+      - generic: 05:00
+    - generic [ref=f3e5]: 23:44
+  - generic [aria-hidden]:
+    - generic:
+      - textbox:
+        - /placeholder: Ask Piko anything...
+      - button
+      - button
+      - button

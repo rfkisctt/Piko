@@ -1,0 +1,20 @@
+- generic [ref=f11e3]:
+  - button "Open Piko" [ref=f11e4] [cursor=pointer]:
+    - generic [aria-hidden]:
+      - generic: 05:00
+    - generic [ref=f11e5]: 05:11
+    - generic [aria-hidden]:
+      - generic:
+        - generic:
+          - generic: ♪
+          - generic: that carries us along
+  - generic [aria-hidden]:
+    - generic: Select any text or image · Esc to cancel
+  - generic [aria-hidden]:
+    - generic:
+      - textbox:
+        - /placeholder: Ask Piko anything...
+      - button
+      - button
+      - button
+      - button

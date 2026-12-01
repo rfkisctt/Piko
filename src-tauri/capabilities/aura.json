@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "aura-overlay",
+  "description": "Core event subscription and state lookup for the fullscreen aura and agent cursor overlay",
+  "windows": ["aura"],
+  "permissions": ["core:default"]
+}

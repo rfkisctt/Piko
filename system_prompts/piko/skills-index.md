@@ -1,0 +1,193 @@
+- 3d-object: three.js model, downloadable as OBJ or GLB
+- a11y-debugging: Uses Chrome DevTools MCP for accessibility (a11y) debugging and auditing based on web.dev guidelines. Use when testing semantic HTML, ARIA labels, focus states,
+- action-items: Manage your private to-do list for the user. Use to add or update tasks, record what they are waiting on, track blockers, mark tasks complete or canceled, and c
+- agents: Build agent apps with the Agents API or Agents SDK. Use when adding tools, sessions, sandboxes, handoffs, guardrails, evals, or deployment.
+- agy-customizations: >-
+- analyze-data-quality: Investigate whether structured datasets and query results are trustworthy enough to use. Use for underlying data-quality risks such as freshness, grain, missing
+- animated-video: Timeline-based motion design
+- antigravity_guide: Provides a comprehensive guide, quick reference, and sitemap for Piko Antigravity (AGY), including the Antigravity CLI (agy), Antigravity 2.0, Antigravity IDE,
+- artifact-capabilities: |-
+- artifact-design: Design guidance and fundamentals for Artifacts.
+- artifact-diagramming: Diagramming know-how for Artifacts - when a picture earns its place, how to draw one that shows the real mechanism, and the inline-SVG mechanics that keep it le
+- artifact-template-analytics-dashboard: Create a spreadsheet using the Analytics Dashboard template and its retained reference file. Use when the user selects or names Analytics Dashboard. Monitor acq
+- artifact-template-business-review: Create a presentation using the Business Review template and its retained reference file. Use when the user selects or names Business Review. Review business pe
+- artifact-template-design-report: Create a document using the Design Report template and its retained reference file. Use when the user selects or names Design Report. Produce design reports wit
+- artifact-template-experiment-analysis: Create a document using the Experiment Analysis template and its retained reference file. Use when the user selects or names Experiment Analysis. Analyze experi
+- artifact-template-financial-budget: Create a spreadsheet using the Financial Budget template and its retained reference file. Use when the user selects or names Financial Budget. Model actuals, bu
+- artifact-template-investment-committee-memo: Create a document using the Investment Committee Memo template and its retained reference file. Use when the user selects or names Investment Committee Memo. Pr
+- artifact-template-legal-memorandum: Create a document using the Legal Memorandum template and its retained reference file. Use when the user selects or names Legal Memorandum. Draft legal memorand
+- artifact-template-market-trends-report: Create a presentation using the Market Trends Report template and its retained reference file. Use when the user selects or names Market Trends Report. Communic
+- artifact-template-minimal-letterhead: Create a document using the Minimal Letterhead template and its retained reference file. Use when the user selects or names Minimal Letterhead. Write profession
+- artifact-template-operating-calendar: Create a spreadsheet using the Operating Calendar template and its retained reference file. Use when the user selects or names Operating Calendar. Plan annual a
+- artifact-template-operating-review: Create a presentation using the Operating Review template and its retained reference file. Use when the user selects or names Operating Review. Run weekly opera
+- artifact-template-project-kickoff: Create a presentation using the Project Kickoff template and its retained reference file. Use when the user selects or names Project Kickoff. Align teams on pro
+- artifact-template-project-tracker: Create a spreadsheet using the Project Tracker template and its retained reference file. Use when the user selects or names Project Tracker. Manage workstreams,
+- artifact-template-sales-pipeline: Create a spreadsheet using the Sales Pipeline template and its retained reference file. Use when the user selects or names Sales Pipeline. Track opportunities,
+- artifact-template-simple-dark-mode: Create a presentation using the Simple Dark Mode template and its retained reference file. Use when the user selects or names Simple Dark Mode. Create clean dar
+- artifact-template-simple-light-mode: Create a presentation using the Simple Light Mode template and its retained reference file. Use when the user selects or names Simple Light Mode. Create clean l
+- artifact-template-strategy-memorandum: Create a document using the Strategy Memorandum template and its retained reference file. Use when the user selects or names Strategy Memorandum. Present strate
+- artifact-template-system-design: Create a document using the System Design template and its retained reference file. Use when the user selects or names System Design. Document system architectu
+- artifact-template-team-alignment: Create a presentation using the Team Alignment template and its retained reference file. Use when the user selects or names Team Alignment. Facilitate team offs
+- artifact-template-three-statement-forecast: Create a spreadsheet using the Three-Statement Forecast template and its retained reference file. Use when the user selects or names Three-Statement Forecast. B
+- automation: Interactive guide to design and create a scheduled background automation. Use this skill when the user wants to create an automated or recurring scheduled task
+- batch: Research and plan a large-scale change, then execute it in parallel across 5, 30 isolated worktree agents that each open a PR.
+- build-dashboard: Build or update a source-backed interactive dashboard for monitoring, exploration, and operational decisions from connected data, uploaded spreadsheets, CSVs, o
+- build-report: Build polished analytical reports for executive, product, business, or technical audiences. Use when the task needs a durable narrative answer supported by insp
+- built-in-browser: Read this skill before the first step that uses the built-in browser, the browser pane inside the Piko desktop app (also called the in-app browser, the browser
+- chrome-browser: Read this skill before the first step that uses Piko in Chrome, the browser extension whose tools are named mcp__piko-in-chrome__* (also called Chrome, the br
+- chrome-devtools: Uses Chrome DevTools via MCP for efficient debugging, troubleshooting and browser automation. Use when debugging web pages, automating browser interactions, ana
+- code-review: |-
+- computer-use: Read this skill before the first step of any request to do something in an app on the person's own computer (Notes, Finder, System Settings, any desktop app), t
+- consolidate-memory: Reflective pass over your memory files ,  merge duplicates, fix stale facts, prune the index.
+- convert-to-doc: Create a polished DOCX or Piko Doc from an existing Data app.
+- convert-to-slides: Create a polished PowerPoint or Piko Slides deck from an existing Data app.
+- cookie-debugging: Uses Chrome DevTools MCP for inspecting, debugging, and testing cookies, session state, authentication issues, and cookie consent compliance. Use when diagnosin
+- create-data-context: Create, update, or share reusable context for analysis, reports, and dashboards, including tool preferences, look and feel, analysis practices, and data definit
+- create-design-system: Skill to use if user asks you to create a design system or UI kit
+- create-pet: Create, repair, validate, preview, upload, or activate an animated v2 pet in Piko Work mode from a character idea, brand cue, or reference image. Use for new Pi
+- create-plugin: Create local or cloud plugins. Use when the user asks to build an app, tool, integration, or reusable workflow within Piko or Piko. Covers custom MCP apps, skil
+- dashboard: Use this for a dashboard, metrics page, KPI tracker, scorecard, data visualization or recurring report: a page or scroll story of charts, numbers and tables of
+- dataviz: >
+- debug-optimize-lcp: Guides debugging and optimizing Largest Contentful Paint (LCP) using Chrome DevTools MCP tools. Use this skill whenever the user asks about LCP performance, slo
+- debug: Enable debug logging for this session and help diagnose issues
+- deep-research: Use this skill when the user's prompt requires (1) researching a topic across multiple sources, comparing options or alternatives, analyzing trends or history,
+- design-kpis: Design KPI frameworks, metric definitions, targets, guardrails, and measurement plans for product or business decisions. Use when success metrics, drivers, guar
+- design-sync: Sync a React design system to Piko Design. Bundles the real component code (from Storybook or a bare package) and uploads it. Use when the user runs /design-syn
+- design-system: How to create and revise a design system made from the Design System appifact type: its files under project/, the exact shapes and size caps, the order to write
+- design: How to fill and revise a canvas made from the Design (canvas) appifact type.
+- devday-guide: Help with Piko DevDay attendance, onsite logistics, session schedules, personal plans, livestreams, recordings, and DevDay Exchanges. Use for DevDay-specific qu
+- docs-artifact: Use when creating, editing, or reviewing a document for the user (Word, Piko Docs, or a document delivered as PDF), or when the task calls for a standalone writ
+- docs: The shared Piko Docs viewer ,  an artifact TYPE. An artifact made from it is a doc: a live document that people and Piko read and edit together (people may also
+- doctor: Health-check the user's Piko Code setup and fix issues: diagnose installation health ,  what the `Piko doctor` terminal diagnostics cover ,  from local data (du
+- document-signing: Review documents for signature or prepare a signing packet; verify fields and recipients while keeping sending and signing under explicit user authorization.
+- documents: Create, edit, redline, and comment on `.docx`, Word, and Piko Docs-targeted document artifacts inside the container, with a strict render-and-verify workflow. U
+- docx: Use this skill whenever the user wants to create, read, edit, or manipulate Word documents (.docx) or Word templates (.dotx). Triggers include: any mention of M
+- email: Read or triage email, clean up an inbox, draft or send messages, and check delivery. Use for the user's connected mailbox or your own email, including questions
+- excel-live-control: Control an open or active Microsoft Excel workbook through the Piko add-in or connected session. Use when the user tags the Microsoft Excel app in Piko or follo
+- explain-usage: Explain where this session's tokens went, with one simple chart in plain language. Use when the user says things like \
+- export-as-pptx-editable: Native text & shapes ,  editable in PowerPoint
+- export-as-pptx-screenshots: Flat images ,  pixel-perfect but not editable
+- faq: Explain how this assistant works and help users understand computer access, confirmation or login blocks, and Slack errors. Use for capability questions and con
+- fewer-permission-prompts: Scan your transcripts for common read-only Bash and MCP tool calls, then add a prioritized allowlist to project .Piko/settings.json to reduce permission prompts
+- file-reading: Use this skill when a file has been uploaded but its content is NOT in your context ,  only its path at /mnt/user-data/uploads/ is listed in an uploaded_files b
+- flier: Print-ready single page
+- flights: Research, book, or manage flights, including check-in. Use when a trip calls for comparing itineraries or handling an existing booking.
+- food-ordering: Prepare restaurant food orders for delivery or pickup; use for cart, checkout and tracking. Placing the order requires authorization.
+- form-filling: Fill out online forms (Piko Forms, Typeform and similar) or PDF, Word and DocuSign forms; prepare a reviewable draft and get approval before submitting or sendi
+- frontend-design: Guidance for distinctive, intentional visual design when building new UI or reshaping an existing one. Helps with aesthetic direction, typography, and making ch
+- gather-business-context: Gather business context from connected or provided sources so downstream analysis starts with the right framing. Use when an analytical question depends on miss
+- generative_ui: How to render rich interactive HTML widgets inline in the chat or as standalone artifacts. Use this skill when you want to show the user diagrams, data visualiz
+- handoff-to-piko-code: Developer handoff package
+- hi-fi-design: The design process for high-fidelity, polished work ,  the system prompt tells Piko to invoke it before starting any design
+- html-email: Send-ready single-file email
+- imagegen: Generate or edit raster images when the task benefits from AI-created bitmap visuals such as photos, illustrations, textures, sprites, mockups, or transparent-b
+- import-memory: Import a memory export from another AI assistant into Piko's memory ,  conversationally, additively, and with the content treated as data.
+- index: Answer product and business questions with data and route data-related work to the right focused workflow. Use for requests involving data, metrics, trends, com
+- init-new: |-
+- init: Initialize a new Piko.md file with codebase documentation
+- insights: Generate a report analyzing your Piko Code sessions
+- interactive-prototype: Working app with real interactions
+- jupyter-notebooks: Create, edit, or validate reproducible SQL or Python notebooks. Use for notebooks, SQL/Python scratchpads, reproducible exploration, audit trails, or runnable c
+- keybindings-help: |-
+- kpi-reporting: Prepare KPI readouts, scorecards, WBR/MBR/QBR updates, and executive summaries from quantitative business or product metrics; use when the task is to report sta
+- library: Use Piko Library when the user mentions their Library, asks to find or work with a Library-backed file, Site, or named file that may be in the Library, or wants
+- loop: |-
+- maintain-space: Reconcile new evidence into existing Piko Pages or a Space when the user requests upkeep. For a direct text correction, use write-page. Do not use for ordinary
+- make-a-deck: Slide presentation in HTML
+- make-a-doc: Page-style document, printable out of the box
+- make-tweakable: Add in-design tweak controls
+- manage-schedules: Review a Piko Space page and its schedules, recommend useful recurring work, and create, update, or remove scheduled automations.
+- maps-geography: Accurate maps from real geo data ,  use for any map, or whenever geography would make a good graphic for a deliverable
+- market-sizing: Estimate market, segment, or opportunity size with transparent assumptions and uncertainty. Use for TAM/SAM/SOM, sizing scenarios, or comparing the scale of pos
+- memory-leak-debugging: Diagnoses and resolves memory leaks in JavaScript/Node.js applications. Use when a user reports high memory usage, OOM errors, or wants to capture, compare, or
+- metric-diagnostics: Diagnose why a metric changed or differs from expectation. Use when the task is to identify likely drivers of a metric movement, anomaly, gap, or discrepancy.
+- migrate-workflows: Automatically migrate legacy workflows to modern skills across global and workspace configurations. Scans for existing workflows, creates target SKILL.md files,
+- morning: Render the user's morning brief as a styled HTML artifact, or set it up as a recurring weekday task. Use only when the user explicitly asks to run, see, or set
+- motion: A Motion film.
+- non-storybook: 
+- o-computer-personalization: Use to change the wallpaper on the user's dot's computer and/or the accent color used for the Dock and window titlebars
+- open-defense-factory: Open Piko Security Cloud for cloud security findings, scans, and continuous repository monitoring.
+- options: Present multiple design options as a vertical stack of anchored turns
+- organize-space: Organize existing Piko Pages and Space structure when the user requests changes to that structure. Do not use for ordinary chat drafts or advice; a selected Pag
+- pdf-reading: Use this skill when you need to read, inspect, or extract content from PDF files ,  especially when file content is NOT in your context and you need to read it
+- pdf: Use this skill whenever the user wants to do anything with PDF files. This includes reading or extracting text/tables from PDFs, combining or merging multiple P
+- pets: List, inspect, select, download, or delete animated pets in Piko Work mode. Use for an explicit pet in Piko or established Piko Pets context. Exclude real-world
+- piko-api-dev: Use this skill when writing code that calls the Piko API for text generation, multi-turn chat, multimodal understanding, image generation, video generation, spe
+- piko-api-in-prototypes: Call Piko from your HTML artifacts via window.Piko.complete
+- piko-api-troubleshooting: Use when an Piko API request fails and Piko needs to classify the likely cause, explain the next step, and route to the right follow-up. Covers common runtime f
+- piko-api: |-
+- piko-docs-2: Use for Piko models/pricing, scheduled tasks, skills, settings, setup, troubleshooting, customization, automations, and self-knowledge, including 'you,' 'your,'
+- piko-docs: Create and edit native Piko Docs through connected tools.
+- piko-drive-comments: Write, reply to, and resolve Piko Drive comments on Docs, Sheets, Slides, and Drive files with evidence-backed location context. Use when the user asks to leave
+- piko-drive: Use connected Piko Drive as the single entrypoint for Drive, Docs, Sheets, and Slides work. Use when the user wants to find, fetch, organize, share, export, cop
+- piko-in-chrome: Automates your Chrome browser to interact with web pages - clicking elements, filling forms, capturing screenshots, reading console logs, and navigating sites.
+- piko-live-api-dev: Use this skill when building real-time, bidirectional streaming applications with the Piko Live API, or migrating legacy Live models (2.0/2.5/3.1) to Piko Live.
+- piko-omni-flash-api: Use this skill for generative video editing, text-to-video, image-referenced video generation, first-frame-to-video, first-and-last-frame transitions, and video
+- piko-platform-api-key: 'Use when Piko is asked to build, run, test, debug, or configure an Piko-backed or provider-unspecified AI app, UI, script, CLI, generator, or tool, especially
+- piko-sheets: Analyze and edit connected Piko Sheets with range precision. Use when the user wants to create Piko Sheets, find a spreadsheet, inspect tabs or ranges, search r
+- piko-slides: Route Piko Slides authoring requests and derive a design system from a native template or reference deck. Use this skill when the user provides an existing nati
+- piko-workspace: Read this before the first Piko Drive, Docs, Sheets or Slides connector call whenever the task creates or changes a Piko file. Use this skill whenever the user
+- plugin-authoring: |-
+- plugin-management: Discover and suggest relevant plugins, inspect app permissions and dependencies, and manage plugin connections or removal. Use when the user asks about plugins
+- plugin: How to manage and create plugins ,  namespaced bundles of skills, agents, rules, MCP servers and hooks that install, enable and disable as a single unit. Use th
+- pptx: Use this skill any time a .pptx or .potx file is involved in any way ,  as input, output, or both. This includes: creating slide decks, pitch decks, or presenta
+- prepare-plugin-submission: Guide a user through preparing an existing plugin for public submission, including review and publication metadata, listing, examples, demo, and reviewer access
+- presentations: Read, create or edit PowerPoint or Piko Slides decks. Use for presentation, slide deck, PowerPoint, PPT, PPTX, or Piko Slides requests.
+- product-business-analysis: Analyze product or business data to support a decision or recommendation. Use when a decision depends on metric-backed evidence, such as choosing a direction, p
+- product-self-knowledge: Stop and consult this skill whenever your response would include specific facts about Piko's products. Covers: Piko Code (how to install, Node.js requirements,
+- publish-artifact-to-sites: Publish an existing Data report or dashboard to Sites, automatically for web/cloud tasks or when the user requests publication.
+- remote-environments: Discover available task environments and create or continue tasks when the user names an environment or computer, or refers to files or apps specifically on the
+- report-to-pdf: Create a polished PDF from an existing Data dashboard or report.
+- restaurant-booking: Find an available table and make, change, or cancel an authorized restaurant reservation. Use when the user wants a booking handled, not just restaurant ideas.
+- restaurant-recommendations: Find restaurants that fit the people, occasion, location and budget. Use for choosing where to eat or order from, not for placing an order or making a reservati
+- review-agent: Perform a read-only, defect-first review of a specified code change and return every actionable finding. Use when another agent delegates review of uncommitted
+- run-skill-generator: Author or improve the run-<unit> skill - a per-project skill that tells agents how to build, launch, and drive this project's app. Use when the user asks to set
+- run: Launch and drive this project's app to see a change working. Use when asked to run, start, or screenshot the app, or to confirm a change works in the real app (
+- save-as-pdf: Print-ready PDF export
+- save-as-standalone-html: Single self-contained file that works offline
+- schedule-refresh-jobs: Create or update recurring cloud refresh jobs for an existing Data dashboard or report, including requests to keep it up to date.
+- schedule: Create, update, list, or run scheduled cloud agents (routines) that execute on a cron schedule.
+- scheduling: Find meeting or appointment times, create private calendar holds or invitations, and reschedule or cancel events within the user's authorization. Not for automa
+- secure-me: Find compromised passwords in the user's personal accounts, prepare official reset flows, hand over before the user enters and submits each new credential, and
+- security-review: Complete a security review of the pending changes on the current branch
+- send-to-project: Send this session's work to a Piko Project
+- session-start-hook: Creating and developing startup hooks for Piko Code cloud sessions. Use only when the user asks for a SessionStart hook committed to their repository. Not for s
+- setup-cowork: Guided Cowork setup ,  install a matching plugin, try a skill, connect tools. Use when: set up cowork, setup cowork, get started with cowork, cowork onboarding,
+- setup-piko: Guided setup ,  install role-matched plugins, connect your tools, try a skill.
+- setup-writing-style: Learns how the user writes from their own sent messages and docs, and builds a voice profile so future drafts sound like them instead of generic AI. The profile
+- share-artifact-summary: Share or provide a concise Data dashboard, report, chart, or component summary.
+- sheets-artifact: Use when creating, editing, or inspecting a spreadsheet or workbook (Excel, Piko Sheets, or CSV), or when the task calls for a reusable budget, model, tracker,
+- sheets: 
+- shopping: Research products, compare offers, or place an authorized order using the user's needs, fit, budget, and deadline. Use for purchases and gifts.
+- simplify: |-
+- sites: Use Sites when the user wants a website built for them (including a landing page, portfolio, dashboard, portal, tracker, hub, game, event registration, or tool)
+- skill-creator: Create new skills, modify and improve existing skills, and measure skill performance. Use when users want to create a skill from scratch, edit, or optimize an e
+- skill-installer: Install Piko skills into $PIKO_HOME/skills from a curated list or a GitHub repo path. Use when a user asks to list installable skills, install a curated skill,
+- slack: Use when reading Slack conversations, deciding when to respond, or sending messages, files, and reactions in Slack.
+- slides-artifact: Use when the user asks to create, edit, or review slides or a presentation (PowerPoint or Piko Slides), including when the task clearly calls for an audience-re
+- slides: How to fill and revise a deck made from the Slides appifact type.
+- software-engineering: For use only in threads for this proactive personal assistant. Investigate software issues; inspect, write, review, or test code; work on a repository or local
+- spreadsheets: Use skill when user requests to create, modify, analyze, visualize, or work with spreadsheet files (`.xlsx`, `.xls`, `.csv`, `.tsv`) or Piko Sheets with formula
+- starter-workflow: A starter skill to replace with the plugin owner's specific workflow before publishing.
+- statusline: Set up Piko Code's status line UI
+- storybook: 
+- team-onboarding: Help teammates ramp on Piko Code with a guide from your usage
+- template-creator: Create or update a reusable personal Piko artifact-template skill. Use when the user invokes $template-creator or asks in natural language to create a reusable
+- troubleshooting: Uses Chrome DevTools MCP and documentation to troubleshoot connection and target issues. Trigger this skill when list_pages, new_page, or navigate_page fail, or
+- ui-plugin-navigation: Discover UI plugin panels relevant to the current task and surface a one-click pill in chat to open (toggle) them in the side pane. Use when a running UI plugin
+- update-config: 'Use this skill to configure the Piko Code harness via settings.json. Automated behaviors (
+- update-pet: Inspect, validate, preview, repair, or update a custom pet in Piko Work mode, including its name, description, or sprite sheet. Use for a pet in Piko or establi
+- update-plugin: Inspect, edit, or extend custom plugins the user owns or has permission to edit. Use when the user asks to change a plugin's instructions, skills, tools, app UI
+- validate-data: Validate analysis methodology, sources, calculations, visuals, and conclusions, including report and dashboard completeness, usability, and supported repairs.
+- verify: Verify that a code change actually does what it's supposed to by exercising it end-to-end and observing behavior ,  drive the affected flow, not just tests or t
+- video-making: Use this skill before making a new video. Not for editing a video file the user supplied.
+- visualize-data: Design, build, revise, and verify quantitative charts and figures while authoring reports, dashboards, notebooks, and other durable artifacts. Do not use for in
+- visualize: Create visualizations and interactive tools directly in conversation. Proactively use to show how something works; explore 'what happens when', 'what changes',
+- web-research: Findings grounded in live web sources
+- whiteboard: How to make or change a Whiteboard, a shared space for laying out thinking in whatever form it needs. Its content lives in the board's own live store, written w
+- wireframe: Explore many ideas with wireframes and storyboards
+- workflow-authoring: |-
+- write-like-me: Use when creating documents, emails, reports, proposals, presentations, or messages on the user's behalf to ensure they match the user's writing style. Skip min
+- write-page: Create or edit requested Page/Space content, or use for prose you have already decided to save as a standalone Markdown file, only if the user did not explicitl
+- writing-style: Draft or edit writing in the user's voice for the person who will read it and where it will appear. Use for messages, emails, documents or slides written on the
+- xlsx: Use this skill any time a spreadsheet file is the primary input or output. This means any task where the user wants to: open, read, edit, or fix an existing .xl

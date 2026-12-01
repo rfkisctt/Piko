@@ -1,0 +1,2340 @@
+/* Piko Settings — the macOS System Settings layout, drawn by hand.
+   The native window is transparent and shadowless, so this file owns the
+   frame: flat solid colours, rounded corners and a 1px rim light. No gradients,
+   no translucency, no glass — only the little icon tiles keep a gradient. */
+
+@font-face {
+  font-family: "SF Pro";
+  src: url("/fonts/SF-Pro.woff2") format("woff2");
+  font-weight: 1 1000;
+  font-style: normal;
+  font-display: block;
+}
+
+@font-face {
+  font-family: "Clock Tall";
+  src: url("/fonts/clock/tall.ttf") format("truetype");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: block;
+}
+
+@font-face {
+  font-family: "Clock Rounded";
+  src: url("/fonts/clock/rounded.ttf") format("truetype");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: block;
+}
+
+@font-face {
+  font-family: "Clock Rail";
+  src: url("/fonts/clock/rail.ttf") format("truetype");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: block;
+}
+
+@font-face {
+  font-family: "Clock Stencil";
+  src: url("/fonts/clock/stencil.ttf") format("truetype");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: block;
+}
+
+@font-face {
+  font-family: "Clock Black";
+  src: url("/fonts/clock/black.ttf") format("truetype");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: block;
+}
+
+@font-face {
+  font-family: "Clock Date";
+  src: url("/fonts/clock/datetext.otf") format("opentype");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: block;
+}
+
+:root {
+  /* Every surface is one flat colour — no gradients, no translucency. Depth
+     comes from three fixed steps of grey plus the 1px rim light. Only the
+     little icon tiles keep a gradient. */
+  --bg: #202022;
+  --side: #1a1a1c;
+  --card: #2b2b2e;
+  --card-hover: #323236;
+  --rail: #2b2b2d;
+  --rail-hover: #333336;
+  --well: #2a2a2d;
+  --well-thumb: #4a4a4f;
+  --pill: #303033;
+  --pill-hover: #3a3a3e;
+  --rim: linear-gradient(
+    175deg,
+    rgba(255, 255, 255, 0.3) 0%,
+    rgba(255, 255, 255, 0.1) 9%,
+    rgba(255, 255, 255, 0.03) 34%,
+    rgba(255, 255, 255, 0.02) 66%,
+    rgba(255, 255, 255, 0.06) 94%,
+    rgba(255, 255, 255, 0.12) 100%
+  );
+  --solid: #2b2b2e;
+  --hair: rgba(255, 255, 255, 0.07);
+  --text: #f5f5f7;
+  --text-2: rgba(235, 235, 245, 0.55);
+  --text-3: rgba(235, 235, 245, 0.34);
+  --accent: #0a84ff;
+  --green: #33c95a;
+  /* Panels and rows settle without overshoot: the bounce belongs to the notch
+     shell, not to the content that lives inside it. */
+  --spring: cubic-bezier(0.32, 0.72, 0, 1);
+  --spring-soft: var(--spring);
+  --spring-bounce: var(--spring);
+  color-scheme: dark;
+  font-family: "SF Pro", "SF Pro Display", "Segoe UI Variable Text", "Segoe UI",
+    system-ui, sans-serif;
+  font-optical-sizing: auto;
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-font-smoothing: antialiased;
+  /* A settings panel is a control surface, not a document: dragging the
+     pointer across it must not paint a text selection. Fields keep it. */
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+input,
+textarea,
+select,
+option,
+[contenteditable="true"] {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  border: 0;
+  background: none;
+  padding: 0;
+  cursor: default;
+}
+
+button:focus-visible,
+select:focus-visible {
+  outline: 2px solid rgba(10, 132, 255, 0.75);
+  outline-offset: 2px;
+}
+
+/* The nav already paints the picked row with the blue thumb. A second blue
+   focus ring made two rows look selected, so keep keyboard focus here as a
+   quiet white inset instead. */
+.nav-row:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.28);
+}
+
+/* ── the window ─────────────────────────────────────────────────────── */
+
+/* The window is a padded sheet: the sidebar is its own rounded panel inset from
+   the edge, not a flush column. Flat colour plus the rim light — no shadow. */
+.win {
+  position: relative;
+  display: flex;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  padding: 7px;
+  border-radius: 26px;
+  background: var(--bg);
+  border: 0;
+  box-shadow: none;
+  opacity: 0;
+}
+
+/* The blur-in is an animation, not a resting style. Left parked — a `filter`
+   plus `will-change` on the panel keeps the whole window on its own filtered
+   compositor layer, and everything inside it gets resampled from that layer's
+   texture instead of drawn at device pixels. That is what made the glyph edges
+   and the rim read as pixelated. An animation drops its filter when it ends,
+   so the panel returns to normal painting. */
+.win.is-visible {
+  opacity: 1;
+  animation: win-in 300ms var(--spring);
+}
+
+.win.is-closing {
+  opacity: 0;
+  animation: win-out 170ms ease-in forwards;
+}
+
+@keyframes win-in {
+  from {
+    opacity: 0;
+    transform: scale(0.978);
+    filter: blur(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+    filter: blur(0);
+  }
+}
+
+@keyframes win-out {
+  from {
+    opacity: 1;
+    transform: none;
+    filter: blur(0);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.98);
+    filter: blur(6px);
+  }
+}
+
+/* The sidebar: its own solid sheet, a step darker than the frame, with a rim
+   that catches the light along the top. */
+.side {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 180px;
+  width: 180px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 8px 9px 10px;
+  border-radius: 19px;
+  border: 0;
+  background: var(--side);
+  box-shadow: none;
+}
+
+/* The rim: a 1px gradient ring drawn on the inside of the radius, brightest on
+   the top edge and fading away down the sides. It replaces the old hairline
+   border so no square outline shows through the corners. Guarded, because an
+   engine without mask-composite would paint the whole sheet white. */
+@supports (mask-composite: exclude) {
+  .win::after,
+  .side::after,
+  .card::before,
+  .hist::before,
+  .wn-sheet::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 1px;
+    pointer-events: none;
+    background: var(--rim);
+    -webkit-mask:
+      linear-gradient(#000, #000) content-box,
+      linear-gradient(#000, #000);
+    -webkit-mask-composite: xor;
+    mask:
+      linear-gradient(#000, #000) content-box,
+      linear-gradient(#000, #000);
+    mask-composite: exclude;
+  }
+}
+
+.win::after {
+  z-index: 4;
+}
+
+.side::after {
+  z-index: 3;
+}
+
+.hist::before {
+  z-index: 2;
+}
+
+/* A wider, softer sheen along the top edge: the specular band that makes thick
+   glass read as glass instead of as a tinted rectangle. */
+.win::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border-radius: inherit;
+  pointer-events: none;
+  background: radial-gradient(
+    120% 40% at 50% -8%,
+    rgba(255, 255, 255, 0.05),
+    rgba(255, 255, 255, 0.012) 48%,
+    transparent 72%
+  );
+}
+
+.caption {
+  flex: 0 0 30px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0 4px;
+}
+
+/* Two traffic lights, as in the reference: close and minimize, with their
+   glyphs appearing on hover the way macOS reveals them when the pointer
+   enters the cluster. */
+.tl {
+  position: relative;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #ff5f57;
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.35);
+  transition: filter 160ms ease, transform 160ms var(--spring-soft, ease);
+}
+
+.tl.min {
+  background: #febc2e;
+}
+
+.tl svg {
+  position: absolute;
+  inset: 0;
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: rgba(0, 0, 0, 0.55);
+  stroke-width: 1.35;
+  stroke-linecap: round;
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+
+.caption:hover .tl svg,
+.tl:focus-visible svg {
+  opacity: 1;
+}
+
+.tl:active {
+  filter: brightness(0.86);
+  transform: scale(0.92);
+}
+
+/* ── sidebar ────────────────────────────────────────────────────────── */
+
+/* Search belongs to the sidebar, as in System Settings: it filters the list
+   underneath and never moves the pane that is already open. */
+.search {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 0 0 auto;
+  height: 28px;
+  margin: 6px 0 8px;
+  padding: 0 9px;
+  border-radius: 14px;
+  background: var(--rail);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.07);
+  color: var(--text-3);
+}
+
+.search svg {
+  flex: 0 0 12px;
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.search input {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.search input::placeholder {
+  color: var(--text-3);
+}
+
+.nav {
+  position: relative;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 0 1px 2px;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.nav::-webkit-scrollbar {
+  width: 0;
+}
+
+/* One blue sheet that slides between rows. Rows only carry text now, so the
+   highlight can never be left a row behind after a filter or a scroll. */
+.nav-thumb {
+  position: absolute;
+  left: 1px;
+  right: 1px;
+  top: 0;
+  z-index: 0;
+  height: 26px;
+  border-radius: 7px;
+  background: #0865d7;
+  box-shadow:
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.24),
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.06);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    transform 240ms var(--spring),
+    height 180ms var(--spring),
+    opacity 130ms ease;
+}
+
+/* System Settings, not an iOS home screen: 28px rows of 13px SF Pro Text at
+   regular weight, and flat 20px colour tiles with no gloss or drop shadow. */
+.nav-row {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 26px;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 0 7px;
+  border-radius: 7px;
+  color: rgba(235, 235, 245, 0.72);
+  font-size: 12.5px;
+  font-weight: 400;
+  letter-spacing: -0.004em;
+  transition: background-color 160ms ease, color 160ms ease;
+}
+
+.nav-row[hidden] {
+  display: none;
+}
+
+/* About sits in its own group pinned to the foot of the sidebar, separated
+   from the feature panes by a quiet hairline. The auto top margin absorbs the
+   empty space so it never floats in the middle. */
+.nav-sep {
+  flex: 0 0 1px;
+  height: 1px;
+  margin: auto 8px 7px;
+  background: var(--hair);
+}
+
+.nav-row:hover:not(.is-on) {
+  color: #fff;
+  background: var(--rail-hover);
+}
+
+.nav-row.is-on {
+  color: #fff;
+  font-weight: 500;
+}
+
+/* The mark: a small dark tile with a rim, the symbol in the pane's colour on
+   it. Gradient and 1px border only — the reference casts no shadow. */
+.nav-icon {
+  flex: 0 0 20px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  color: var(--tint, #fff);
+  background: linear-gradient(145deg, #424242, #242424);
+  border: 0;
+  /* Rim light only: bright along the top edge, gone by the bottom. */
+  box-shadow:
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.26),
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+  transition: color 180ms ease;
+}
+
+.nav-row.is-on .nav-icon {
+  color: #fff;
+}
+
+.nav-icon svg {
+  width: 12px;
+  height: 12px;
+}
+
+
+.nav-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-align: left;
+}
+
+/* ── main column ────────────────────────────────────────────────────── */
+
+.main {
+  position: relative;
+  z-index: 1;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  /* the window paints the material; the column only slices it */
+  background: transparent;
+}
+
+.head {
+  flex: 0 0 48px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 0 14px 0 18px;
+}
+
+/* ‹ › — the history capsule: one solid pill with a rim and a hairline seam
+   between the two halves. */
+.hist {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+  width: 68px;
+  height: 32px;
+  overflow: hidden;
+  border-radius: 16px;
+  border: 0;
+  background: var(--pill);
+  box-shadow: none;
+}
+
+.hist .hist-btn {
+  position: relative;
+  z-index: 1;
+}
+
+.hist-btn {
+  flex: 1 1 50%;
+  display: grid;
+  place-items: center;
+  height: 100%;
+  color: #eeeeee;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.hist-btn + .hist-btn {
+  border-left: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.hist-btn svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.hist-btn:hover:not(:disabled) {
+  background: var(--pill-hover);
+  color: #fff;
+}
+
+.hist-btn:disabled {
+  color: #777777;
+}
+
+.title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.022em;
+  color: var(--text);
+}
+
+.content {
+  position: relative;
+  flex: 1 1 auto;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 4px 14px 16px 18px;
+  scrollbar-gutter: stable;
+}
+
+.content::-webkit-scrollbar {
+  width: 11px;
+}
+
+.content::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  background-clip: content-box;
+}
+
+.content::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.22);
+  background-clip: content-box;
+}
+
+/* Panes cross-dissolve in place with a smooth blur so switching tabs never
+   flashes an empty frame, and in-place updates (.is-static) stay rock-steady. */
+.pane {
+  animation: paneIn 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: opacity, filter;
+}
+
+.pane.is-static {
+  animation: none;
+  will-change: auto;
+}
+
+.pane.is-leaving {
+  position: absolute;
+  top: 4px;
+  left: 18px;
+  right: 14px;
+  pointer-events: none;
+  animation: paneOut 160ms ease-out forwards;
+  will-change: opacity, filter;
+}
+
+@keyframes paneIn {
+  from {
+    opacity: 0;
+    filter: blur(8px);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+  }
+}
+
+@keyframes paneOut {
+  from {
+    opacity: 1;
+    filter: blur(0);
+  }
+  to {
+    opacity: 0;
+    filter: blur(6px);
+  }
+}
+
+/* ── groups and rows ────────────────────────────────────────────────── */
+
+.group {
+  margin: 0 0 16px;
+}
+
+.group-label {
+  /* Sentence case and flush with the card. The old all-caps + 11px indent sat
+     on its own axis from the rows it labels, identically in every panel. */
+  margin: 0 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-3);
+}
+
+.card {
+  position: relative;
+  border-radius: 13px;
+  /* One flat colour, a step above the frame, like the grouped rows in the
+     reference. The rim comes from .card::before. */
+  background: var(--card);
+  border: 0;
+  box-shadow: none;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 45px;
+  padding: 8px 16px;
+}
+
+.row[hidden] {
+  display: none;
+}
+
+.row + .row {
+  position: relative;
+}
+
+.row + .row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 16px;
+  right: 16px;
+  height: 0.5px;
+  background: var(--hair);
+}
+
+.row-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.row-name {
+  font-size: 12.5px;
+  font-weight: 500;
+  letter-spacing: -0.005em;
+  color: var(--text);
+}
+
+.row-desc {
+  font-size: 11px;
+  line-height: 1.34;
+  color: var(--text-2);
+  max-width: 300px;
+}
+
+/* ── shortcut recorder ───────────────────────────────────────────── */
+
+/* Every chip is its own button: one edits one modifier, the key chip records
+   a new key, and the "+" chip adds a modifier that is not there yet. */
+.keys {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 3px;
+  min-height: 26px;
+  padding: 3px 5px;
+  border-radius: 7px;
+  background: var(--well);
+  box-shadow: inset 0 0.5px 1.5px rgba(0, 0, 0, 0.24);
+  transition: box-shadow 140ms ease;
+}
+
+.keys.is-armed {
+  box-shadow: inset 0 0 0 1px rgba(10, 132, 255, 0.65);
+}
+
+.keys.is-taken {
+  box-shadow: inset 0 0 0 1px rgba(255, 69, 58, 0.8);
+}
+
+.key-chip {
+  min-width: 21px;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 5px;
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  text-align: center;
+  color: var(--text);
+  background: var(--well-thumb);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.16);
+  cursor: pointer;
+  transition: background 130ms ease, color 130ms ease, box-shadow 130ms ease;
+}
+
+.key-chip:hover {
+  background: #5a5a60;
+}
+
+.key-chip:active {
+  background: #64646a;
+}
+
+.key-chip:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(10, 132, 255, 0.6);
+}
+
+.key-chip.key-add {
+  min-width: 17px;
+  padding: 3px 4px;
+  color: var(--text-2);
+  background: transparent;
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.16);
+}
+
+.key-add:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.key-chip.is-recording {
+  min-width: 24px;
+  color: var(--text);
+  background: rgba(10, 132, 255, 0.22);
+  box-shadow: inset 0 0 0 1px rgba(10, 132, 255, 0.7);
+}
+
+/* The per-chip menu: the same list as a picker, sized to the chip and with a
+   shadow light enough to read as a layer, not a hole. */
+.chip-pop {
+  position: fixed;
+  z-index: 95;
+  min-width: 104px;
+  padding: 4px;
+  border-radius: 9px;
+  background: #2b2b2f;
+  box-shadow:
+    0 6px 16px rgba(0, 0, 0, 0.34),
+    0 1px 3px rgba(0, 0, 0, 0.24);
+  animation: chipPopIn 130ms var(--spring) both;
+}
+
+@keyframes chipPopIn {
+  from {
+    opacity: 0;
+    transform: translateY(-3px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.chip-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 25px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 11.5px;
+  color: var(--text);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chip-item:hover {
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.chip-item-label {
+  flex: 1 1 auto;
+}
+
+.chip-item-check {
+  flex: 0 0 11px;
+  width: 11px;
+  height: 11px;
+  color: #4da3ff;
+  opacity: 0;
+}
+
+.chip-item.is-on .chip-item-check {
+  opacity: 1;
+}
+
+.chip-item-check svg {
+  width: 11px;
+  height: 11px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.chip-item.is-remove {
+  margin-top: 2px;
+  color: #ff7b72;
+}
+
+.chip-item.is-remove:hover {
+  background: rgba(255, 69, 58, 0.14);
+}
+
+.row-foot {
+  margin: 7px 12px 11px;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--text-3);
+}
+
+.input-wrap {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+}
+
+.row-input {
+  width: 180px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(0, 0, 0, 0.35);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  letter-spacing: -0.01em;
+  outline: none;
+  transition: border-color 160ms ease, box-shadow 160ms ease, background 160ms ease;
+}
+
+.row-input:focus {
+  border-color: var(--accent);
+  background: rgba(0, 0, 0, 0.5);
+  box-shadow: 0 0 0 2px rgba(10, 132, 255, 0.25);
+}
+
+.row-input::placeholder {
+  color: var(--text-3);
+}
+
+/* A colour row shows the picked stop itself as the control: the native picker
+   sits invisibly on top, so clicking the well opens the system colour sheet. */
+.color-well {
+  position: relative;
+  flex: 0 0 auto;
+  width: 30px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--well, #000);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22), 0 1px 2px rgba(0, 0, 0, 0.4);
+  cursor: pointer;
+  transition: box-shadow 160ms ease, transform 140ms ease;
+}
+
+.color-well:hover {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.42), 0 2px 6px rgba(0, 0, 0, 0.5);
+}
+
+.color-well:active {
+  transform: scale(0.94);
+}
+
+.color-well input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+/* Endpoint URLs need a little more room than an API key. */
+.row:has([data-input="aiEndpoint"]) .row-input {
+  width: 226px;
+  font-size: 11px;
+}
+
+
+/* ── segmented control ──────────────────────────────────────────────── */
+
+.seg {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 1px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--well);
+  box-shadow: inset 0 0.5px 1.5px rgba(0, 0, 0, 0.24);
+}
+
+.seg-thumb {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 2px;
+  width: 0;
+  border-radius: 6.5px;
+  background: var(--well-thumb);
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.28),
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.22);
+  transition:
+    transform 320ms var(--spring),
+    width 280ms var(--spring);
+}
+
+.seg-btn {
+  position: relative;
+  z-index: 1;
+  height: 22px;
+  padding: 0 11px;
+  border-radius: 6.5px;
+  font-size: 11px;
+  font-weight: 550;
+  letter-spacing: -0.004em;
+  color: var(--text-2);
+  white-space: nowrap;
+  transition: color 200ms ease;
+}
+
+.seg-btn.is-on {
+  color: #fff;
+  font-weight: 600;
+}
+
+/* ── stepper ────────────────────────────────────────────────────────── */
+
+.step {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.06);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.05);
+}
+
+.step-btn {
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  color: var(--text-2);
+  font-size: 15px;
+  font-weight: 500;
+  border-radius: 7px;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.step-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text);
+}
+
+.step-btn:active {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.step-value {
+  min-width: 44px;
+  padding: 0 2px;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+/* ── drawn dropdown ─────────────────────────────────────────────────── */
+
+.menu {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+/* Borderless trigger: a quiet fill that only deepens on hover. */
+.menu-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 26px;
+  max-width: 240px;
+  padding: 0 9px 0 10px;
+  border: none;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 550;
+  cursor: default;
+  transition: background 160ms ease, box-shadow 200ms ease;
+}
+
+.menu-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.menu.is-open .menu-btn {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.menu-label {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.menu-chevron {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-top: -2px;
+  border-right: 1.4px solid var(--text-2);
+  border-bottom: 1.4px solid var(--text-2);
+  transform: rotate(45deg);
+  transition: transform 200ms var(--spring-soft), border-color 160ms ease;
+}
+
+.menu.is-open .menu-chevron {
+  margin-top: 2px;
+  transform: rotate(225deg);
+  border-color: var(--text);
+}
+
+/* The floating list lives on #win, so no scroll container can clip it. The
+   card itself never scrolls: the search field and the list are siblings, so the
+   scrollbar starts below the field instead of running alongside it. */
+.menu-pop {
+  position: fixed;
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 300px;
+  overflow: hidden;
+  padding: 5px;
+  border: none;
+  border-radius: 10px;
+  background: #2b2b2f;
+  box-shadow:
+    0 7px 20px rgba(0, 0, 0, 0.34),
+    0 1px 3px rgba(0, 0, 0, 0.24);
+  animation: menuIn 150ms var(--spring) both;
+}
+
+.menu-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.menu-pop.has-search .menu-list {
+  padding-top: 3px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.menu-list::-webkit-scrollbar {
+  width: 10px;
+}
+
+.menu-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.menu-list::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  background-clip: content-box;
+}
+
+.menu-list::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
+  background-clip: content-box;
+}
+
+.menu-search {
+  flex: none;
+  height: 27px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 6px;
+  background: #3a3a3f;
+  color: var(--text);
+  font: inherit;
+  font-size: 11.5px;
+  outline: none;
+}
+
+.menu-search::placeholder {
+  color: var(--text-3);
+}
+
+.menu-search::-webkit-search-cancel-button {
+  filter: grayscale(1) brightness(1.6);
+}
+
+.menu-item[hidden] {
+  display: none;
+}
+
+@keyframes menuIn {
+  from {
+    opacity: 0;
+    filter: blur(6px);
+    transform: translateY(-4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+    transform: translateY(0) scale(1);
+  }
+}
+
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 29px;
+  padding: 5px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: default;
+  transition: background 130ms ease, color 130ms ease;
+}
+
+.menu-item:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text);
+}
+
+.menu-item.is-on {
+  background: rgba(10, 132, 255, 0.16);
+  color: var(--text);
+  font-weight: 550;
+}
+
+/* A fixed slot: rows carry zero, one, or two badges, and without it every row
+   ended its icons at a different x. Right-aligned, so the set grows leftwards
+   and the check mark never moves. 70px is the widest case — the "Best" pill
+   plus a price chip — so every row shares one right edge. */
+.menu-item-badges {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  width: 70px;
+}
+
+/* Provider lists carry no price badges; a reserved 70px would only eat the
+   name. Model lists always have one, so the column stays aligned there. */
+.menu-item-badges:empty {
+  width: 0;
+  gap: 0;
+}
+
+.menu-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.09);
+  color: var(--text-2);
+}
+
+/* Glyph only, but big enough to read: 12px inside a 19px chip. */
+.menu-badge svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+
+.menu-badge.is-free {
+  background: rgba(48, 209, 88, 0.16);
+  color: #35d964;
+}
+
+/* The one badge that keeps its word: a bare star never said "this is the pick".
+   It grows into a pill instead of a circle, so the label fits without a
+   second element competing with the price chip. */
+.menu-badge.is-best {
+  width: auto;
+  padding: 0 6px 0 5px;
+  gap: 3px;
+  border-radius: 999px;
+  background: rgba(10, 132, 255, 0.22);
+  color: #6bb6ff;
+}
+
+.menu-badge.is-best svg {
+  width: 10px;
+  height: 10px;
+}
+
+.menu-badge-word {
+  font-size: 9.5px;
+  font-weight: 650;
+  letter-spacing: 0.015em;
+  line-height: 1;
+}
+
+.menu-btn .menu-badge {
+  width: 17px;
+  height: 17px;
+}
+
+.menu-btn .menu-badge svg {
+  width: 10.5px;
+  height: 10.5px;
+}
+
+/* Connection test: one click sends a tiny prompt and reports the real answer
+   or the provider's own error, so a model that no longer works is obvious.
+   The spinner is the point: a 503 with four retries takes a few seconds, and
+   without motion the button looked dead. */
+.ai-test-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: none;
+  min-width: 62px;
+  height: 26px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 7px;
+  background: rgba(10, 132, 255, 0.18);
+  color: #6bb6ff;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: default;
+  transition: background 160ms ease, opacity 160ms ease;
+}
+
+.ai-test-btn:hover {
+  background: rgba(10, 132, 255, 0.3);
+}
+
+.ai-test-btn:disabled {
+  opacity: 0.85;
+  background: rgba(10, 132, 255, 0.12);
+}
+
+.ai-test-btn.is-busy::before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  flex: none;
+  border: 1.5px solid rgba(107, 182, 255, 0.25);
+  border-top-color: #6bb6ff;
+  border-radius: 50%;
+  animation: testSpin 680ms linear infinite;
+}
+
+@keyframes testSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.ai-test-status.is-busy {
+  color: var(--text-2);
+}
+
+.ai-test-status.is-busy::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: #6bb6ff;
+  animation: testPulse 1.1s ease-in-out infinite;
+}
+
+@keyframes testPulse {
+  0%,
+  100% {
+    opacity: 0.28;
+    transform: scale(0.75);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.ai-test-status.is-ok {
+  color: #30d158;
+}
+
+.ai-test-status.is-bad {
+  color: #ff6961;
+}
+
+.menu-item-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.menu-item-check {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  opacity: 0;
+  color: #4da3ff;
+}
+
+.menu-item.is-on .menu-item-check {
+  opacity: 1;
+}
+
+.menu-item-check svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* ── appearance style cards ─────────────────────────────────────────── */
+
+.styles {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.style-card {
+  position: relative;
+  display: block;
+  padding: 7px;
+  text-align: left;
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07);
+  transition: background 180ms ease, box-shadow 220ms ease, transform 220ms var(--spring);
+}
+
+.style-card:hover {
+  background: var(--card-hover);
+}
+
+.style-card:active {
+  transform: scale(0.985);
+}
+
+.style-card.is-on {
+  background: rgba(10, 132, 255, 0.1);
+  /* Outline rather than an inset shadow: it is painted on top of the preview
+     and cannot be clipped, so the ring reads on all four sides. */
+  outline: 1.5px solid rgba(10, 132, 255, 0.92);
+  outline-offset: -1.5px;
+}
+
+/* The preview is a real wallpaper crop, not a made-up gradient, so the card
+   shows what the notch actually sits on. */
+.style-preview {
+  position: relative;
+  display: block;
+  height: 68px;
+  overflow: hidden;
+  border-radius: 6px;
+  background-color: #0b1324;
+  background-image: url("/style-bg.webp");
+  background-repeat: no-repeat;
+  background-size: 118% auto;
+  background-position: 10% 52%;
+}
+
+.style-card[data-style="floating"] .style-preview {
+  background-size: 136% auto;
+  background-position: 78% 48%;
+}
+
+.style-preview::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0) 46%, rgba(0, 0, 0, 0.16));
+}
+
+.style-notch {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  left: 50%;
+  width: 74px;
+  height: 17px;
+  transform: translateX(-50%);
+  border-radius: 0 0 7px 7px;
+  background: #050506;
+}
+
+.style-card[data-style="floating"] .style-notch {
+  top: 5px;
+  height: 15px;
+  border-radius: 7px;
+}
+
+.style-name {
+  display: block;
+  padding: 7px 3px 1px;
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--text);
+}
+
+.style-check {
+  position: absolute;
+  top: 11px;
+  right: 11px;
+  z-index: 2;
+  width: 16px;
+  height: 16px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  opacity: 0;
+  transform: scale(0.6);
+  transition: opacity 180ms ease, transform 240ms var(--spring-bounce);
+}
+
+.style-check svg {
+  width: 9px;
+  height: 9px;
+  fill: none;
+  stroke: #fff;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.style-card.is-on .style-check {
+  opacity: 1;
+  transform: scale(1);
+}
+
+/* ── Piko AI character ─────────────────────────────────────────────── */
+
+/* Two labelled rows in one card, the same shape the other groups use: a flat
+   fill, a hairline between rows, no box around each choice. Selection is a
+   soft accent fill, like the nav rows, rather than a border. */
+
+.bot-block {
+  padding: 9px 16px 12px;
+}
+
+.bot-block + .bot-block {
+  position: relative;
+}
+
+.bot-block + .bot-block::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 16px;
+  right: 16px;
+  height: 0.5px;
+  background: var(--hair);
+}
+
+.bot-block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 7px;
+}
+
+.bot-shapes {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  margin: 0 -4px;
+}
+
+.bot-tile {
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+  padding: 6px 2px 5px;
+  border-radius: 9px;
+  background: transparent;
+  transition: background 160ms ease, transform 200ms var(--spring);
+}
+
+.bot-tile:hover {
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.bot-tile:active {
+  transform: scale(0.96);
+}
+
+.bot-tile.is-on {
+  background: rgba(10, 132, 255, 0.16);
+}
+
+.bot-tile-canvas {
+  display: block;
+}
+
+.bot-tile-name {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-2);
+  transition: color 160ms ease;
+}
+
+.bot-tile.is-on .bot-tile-name {
+  color: #fff;
+}
+
+.bot-colors {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2px 4px;
+  margin: 0 -6px;
+}
+
+.bot-swatch {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 5px 6px;
+  border-radius: 8px;
+  background: transparent;
+  transition: background 160ms ease, transform 200ms var(--spring);
+}
+
+.bot-swatch:hover {
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.bot-swatch:active {
+  transform: scale(0.96);
+}
+
+.bot-swatch.is-on {
+  background: rgba(10, 132, 255, 0.16);
+}
+
+.bot-swatch-dot {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  /* Square, like the swatches in a colour picker: no rim, so the fill alone
+     carries the choice. */
+  border-radius: 3.5px;
+}
+
+.bot-swatch-name {
+  overflow: hidden;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bot-swatch.is-on .bot-swatch-name {
+  color: #fff;
+}
+
+/* ── display preview ────────────────────────────────────────────────── */
+
+.monitor {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 13px 14px;
+}
+
+.monitor-screen {
+  position: relative;
+  flex: 0 0 118px;
+  width: 118px;
+  height: 66px;
+  border-radius: 5px 5px 2px 2px;
+  border: 2.5px solid #3d3d42;
+  background:
+    radial-gradient(90% 90% at 24% 8%, rgba(120, 160, 255, 0.35), transparent 60%),
+    linear-gradient(150deg, #22314b 0%, #121828 55%, #0a0e16 100%);
+  box-shadow:
+    0 6px 16px rgba(0, 0, 0, 0.3),
+    inset 0 0 0 0.5px rgba(0, 0, 0, 0.5);
+}
+
+.monitor-screen::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: 32px;
+  height: 5px;
+  transform: translateX(-50%);
+  border-radius: 0 0 4px 4px;
+  background: #050506;
+}
+
+.monitor-screen::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: -7px;
+  width: 30px;
+  height: 6px;
+  transform: translateX(-50%);
+  border-radius: 0 0 3px 3px;
+  background: linear-gradient(180deg, #3d3d42, #2a2a2e);
+}
+
+.monitor-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-bottom: 6px;
+}
+
+.monitor-name {
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--text);
+}
+
+.monitor-meta {
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+/* ── notification preview ───────────────────────────────────────────── */
+
+.mock-note {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 9px;
+  padding: 10px 11px;
+  border-radius: 11px;
+  background: #2f2f33;
+  box-shadow:
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.18),
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.07);
+  animation: noteIn 460ms var(--spring) both;
+}
+
+@keyframes noteIn {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.mock-icon {
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  background: linear-gradient(160deg, #2c2c31, #111114);
+  box-shadow:
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.16),
+    0 2px 6px rgba(0, 0, 0, 0.3);
+  color: #fff;
+}
+
+.mock-icon svg {
+  width: 15px;
+  height: 15px;
+}
+
+.mock-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.mock-title {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.mock-title b {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.mock-title span {
+  font-size: 9.5px;
+  color: var(--text-3);
+}
+
+.mock-line {
+  margin-top: 1px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+  color: var(--text-2);
+}
+
+/* ==========================================================================
+   Skills & MCP Hub in Settings Pane (skills.sh & mcpmarket.com)
+   Matching Apple macOS Settings card & row hierarchy, zero borders
+   ========================================================================== */
+
+.sm-pane-slide {
+  animation: smSlideIn 240ms var(--spring) both;
+}
+
+@keyframes smSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.sm-quick-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.sm-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.sm-spinner-subtle {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.2);
+  border-top-color: var(--accent);
+  animation: smSpin 0.6s linear infinite;
+}
+
+@keyframes smSpin {
+  to { transform: rotate(360deg); }
+}
+
+.sm-clear-mini {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  background: transparent;
+  border: none;
+  color: var(--text-3);
+  font-size: 14px;
+  cursor: pointer;
+  padding: 0 4px;
+}
+.sm-clear-mini:hover {
+  color: var(--text);
+}
+
+.sm-icon-del {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-3);
+  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+.sm-icon-del:hover {
+  background: rgba(255, 69, 58, 0.2);
+  color: #ff453a;
+}
+
+/* Apple style switch in settings - zero border */
+.sm-switch {
+  position: relative;
+  display: inline-block;
+  width: 38px;
+  height: 22px;
+  flex: 0 0 auto;
+  cursor: pointer;
+  margin: 0;
+}
+.sm-switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+  position: absolute;
+}
+.sm-slider {
+  position: absolute;
+  inset: 0;
+  background-color: rgba(255, 255, 255, 0.16);
+  transition: background-color 0.2s var(--spring);
+  border-radius: 22px;
+  border: none;
+}
+.sm-slider::before {
+  position: absolute;
+  content: "";
+  height: 18px;
+  width: 18px;
+  left: 2px;
+  bottom: 2px;
+  background-color: #fff;
+  border-radius: 50%;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+  transition: transform 0.2s var(--spring);
+  border: none;
+}
+.sm-switch input:checked + .sm-slider {
+  background-color: #34c759;
+}
+.sm-switch input:checked + .sm-slider::before {
+  transform: translateX(16px);
+}
+
+.sm-btn-install {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: rgba(10, 132, 255, 0.18);
+  color: #6bb6ff;
+  font-size: 11px;
+  font-weight: 600;
+  border: none;
+  cursor: pointer;
+  transition: background 140ms ease;
+}
+.sm-btn-install:hover {
+  background: rgba(10, 132, 255, 0.32);
+}
+
+.sm-btn-installed {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: rgba(52, 199, 89, 0.15);
+  color: #34c759;
+  font-size: 11px;
+  font-weight: 600;
+  border: none;
+  cursor: default;
+}
+
+.sm-empty-row {
+  padding: 24px 16px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-3);
+  width: 100%;
+}
+
+/* ── About ──────────────────────────────────────────────────────────── */
+
+.about {
+  padding: 14px 0 0;
+  text-align: center;
+}
+
+/* The app mark as shipped: transparent corners, painted blue tile. */
+.about-icon {
+  display: block;
+  width: 82px;
+  height: 82px;
+  margin: 0 auto 12px;
+  filter: drop-shadow(0 10px 24px rgba(0, 0, 0, 0.4));
+}
+
+.about-name {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.about-version {
+  margin: 3px 0 0;
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+.about-tagline {
+  margin: 8px auto 16px;
+  max-width: 260px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-2);
+}
+
+.info-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 36px;
+  padding: 0 12px;
+}
+
+.info-row + .info-row {
+  position: relative;
+}
+
+.info-row + .info-row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 12px;
+  right: 0;
+  height: 0.5px;
+  background: var(--hair);
+}
+
+.info-label {
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+
+.info-value {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.about-foot {
+  margin: 16px 0 2px;
+  font-size: 10px;
+  color: var(--text-3);
+}
+
+/* What's New — a release-notes button in About and the sheet it opens. */
+.wn-open-row {
+  width: 100%;
+  text-align: left;
+  border-radius: 13px;
+  transition: background 160ms ease;
+}
+
+.wn-open-row:hover {
+  background: var(--card-hover);
+}
+
+.wn-chevron {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-right: 3px;
+  border-right: 1.4px solid var(--text-2);
+  border-bottom: 1.4px solid var(--text-2);
+  transform: rotate(-45deg);
+}
+
+.wn-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  border-radius: inherit;
+}
+
+/* The dimmer fades on its own layer; the sheet below resolves in place. */
+.wn-overlay::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.55);
+  opacity: 0;
+  transition: opacity 220ms ease;
+}
+
+.wn-overlay.is-open::before {
+  opacity: 1;
+}
+
+.wn-overlay.is-closing::before {
+  opacity: 0;
+}
+
+/* Same material as the settings cards: one flat fill and the drawn rim light,
+   no border. The open and close only dissolve opacity and blur — no x or y
+   travel, so the sheet settles where it sits. */
+.wn-sheet {
+  position: relative;
+  width: min(520px, 100%);
+  max-height: min(560px, 88vh);
+  overflow: auto;
+  border: 0;
+  border-radius: 13px;
+  background: var(--card);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
+  opacity: 0;
+  animation: wnIn 240ms var(--spring) both;
+}
+
+.wn-overlay.is-closing .wn-sheet {
+  animation: wnOut 170ms ease-in both;
+}
+
+@keyframes wnIn {
+  from {
+    opacity: 0;
+    filter: blur(6px);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+  }
+}
+
+@keyframes wnOut {
+  from {
+    opacity: 1;
+    filter: blur(0);
+  }
+  to {
+    opacity: 0;
+    filter: blur(6px);
+  }
+}
+
+.wn-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 18px 20px 12px;
+}
+
+.wn-head h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.wn-version {
+  margin: 3px 0 0;
+  font-size: 10.5px;
+  color: var(--text-2);
+}
+
+.wn-close {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  color: var(--text-2);
+  background: var(--pill);
+  transition: background 160ms ease, color 160ms ease;
+}
+
+.wn-close:hover {
+  color: var(--text);
+  background: var(--pill-hover);
+}
+
+.wn-close svg {
+  width: 10px;
+  height: 10px;
+}
+
+.wn-body {
+  padding: 0 20px 4px;
+}
+
+.wn-section + .wn-section {
+  margin-top: 14px;
+}
+
+.wn-section h3 {
+  margin: 0 0 6px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.055em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+
+.wn-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wn-list li {
+  position: relative;
+  padding: 3px 0 3px 14px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+
+.wn-list li::before {
+  content: "";
+  position: absolute;
+  top: 10px;
+  left: 2px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.wn-foot {
+  padding: 12px 20px 18px;
+  font-size: 10px;
+  color: var(--text-3);
+}
+
+/* ── misc ───────────────────────────────────────────────────────────── */
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.seg-row {
+  padding: 9px 12px 11px;
+}
+
+.seg-row .row {
+  padding: 0 0 7px;
+  min-height: 0;
+}
+
+.seg-row .seg {
+  width: 100%;
+}
+
+.seg-row .seg-btn {
+  flex: 1 1 0;
+  padding: 0 8px;
+}
+
+.seg-row .seg-thumb {
+  width: calc(50% - 2.5px);
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.07);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+
+.chip.accent {
+  background: rgba(10, 132, 255, 0.16);
+  color: #6cb6ff;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .win,
+  .pane,
+  .mock-note {
+    animation: none;
+  }
+
+  .seg-thumb,
+  .wn-overlay::before {
+    transition-duration: 1ms;
+  }
+
+  .wn-overlay.is-open .wn-sheet,
+  .wn-overlay.is-closing .wn-sheet {
+    animation-duration: 1ms;
+  }
+}
+
+/* A read-only key combo in a settings row. Same weight as the value on the
+   right of a segmented row, so the shortcut panel reads as one list. */
+.shortcut-keys {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.shortcut-key {
+  min-width: 24px;
+  height: 22px;
+  padding: 0 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--text) 9%, transparent);
+  color: var(--text);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+

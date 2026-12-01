@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Piko OCR</title>
+    <script type="module" src="/src/ocr/ocr.ts"></script>
+  </head>
+  <body>
+    <!-- The frozen screen sits under a dim mask; the dragged box cuts a hole in
+         it so only the text being read is at full brightness. -->
+    <div class="stage" id="stage">
+      <img class="shot" id="shot" alt="" />
+      <!-- Starts hidden so the aura has a state to fade *in* from: the
+           overlay then arrives as a defocused glow resolving into shape,
+           instead of snapping on with the window. -->
+      <div class="screen-aura is-hidden" id="screen-aura"></div>
+      <!-- While the mouse is down the box is a single rounded stroke; on
+           release the stroke hands over to the corner brackets and the aura.
+           Nothing sweeps across the text while it is being read. -->
+      <div class="sel" id="sel" hidden>
+        <div class="sel-aura"></div>
+      </div>
+      <!-- No instruction is drawn here. The notch is the one surface that is
+           still standing when this overlay fades, so the line lives in it and
+           this window only hands the text over (see `setHint` in ocr.ts). -->
+    </div>
+  </body>
+</html>

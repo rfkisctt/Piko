@@ -1,0 +1,18 @@
+{
+  "verdict": "CHANGES_REQUESTED",
+  "findings": [
+    {
+      "id": "F-1",
+      "title": "Popup is clipped out of view — wrong containing block for bottom positioning",
+      "files": [
+        "index.html:468",
+        "src/styles.css:8098-8099",
+        "src/styles.css:6841-6849"
+      ],
+      "description": "#ai-token-popup is a direct child of #ai-card (position: relative, fills the full ai-surface panel). The rule `bottom: calc(100% + 8px)` places the popup's bottom edge 8 px above the top of #ai-card, pushing the entire popup above the card. The notch applies `contain: paint`, which clips everything outside its boundary. The popup is never visible to the user after the ring button is clicked.",
+      "consequence": "Clicking the token ring button shows only the is-on ring stroke change; the stats popup never appears.",
+      "correction": "Move #ai-token-popup inside #ai-card-footer (or #ai-actions) and add `position: relative` to that parent, so `bottom: calc(100% + 8px)` correctly floats the popup above the footer row. Alternatively, keep the current DOM position and use a fixed `bottom` value that accounts for the footer height from the card's bottom edge (~46 px: 12 px card padding + 6 px footer padding-top + 28 px min-height)."
+    }
+  ],
+  "reviewDoc": "c:\\Users\\rifki\\Downloads\\VScode Project\\Piko\\.agents\\tasks\\piko-token-ring\\review.md"
+}

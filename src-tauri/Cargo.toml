@@ -1,0 +1,88 @@
+[package]
+name = "piko"
+version = "0.1.0"
+description = "A tiny notch for music, lyrics and coding agents"
+authors = ["Piko"]
+edition = "2021"
+rust-version = "1.77"
+
+[lib]
+name = "piko_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "piko"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+# Size-first release build: one codegen unit and full LTO let the linker drop
+# everything that is never reached, "z" keeps the remaining code compact, and
+# the symbol table is not shipped.
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+webview2-com = "0.39"
+drag = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+arboard = "3"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "ico"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls", "system-proxy"] }
+tokio = { version = "1", features = ["time"] }
+windows-future = "0.3"
+windows = { version = "0.62", features = [
+  "ApplicationModel",
+  "Foundation",
+  "Foundation_Collections",
+  "Graphics_Imaging",
+  "Media_Control",
+  "Media_Ocr",
+  "Storage",
+  "Storage_Streams",
+  "Win32_Media_Audio",
+  "Win32_Media_Audio_Endpoints",
+  "Storage_Streams",
+  "UI_Notifications",
+  "UI_Notifications_Management",
+  "Win32_Foundation",
+  "Win32_System_Com",
+  "Win32_System_DataExchange",
+  "Win32_System_Power",
+  "Win32_System_Registry",
+  "Win32_System_Threading",
+  "Win32_System_Variant",
+  "Win32_System_Wmi",
+  "Win32_Security",
+  "Win32_Networking_WinInet",
+  "Win32_UI_Accessibility",
+  "Win32_UI_Controls",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  "Win32_Storage_FileSystem",
+  "Win32_Graphics_Gdi",
+  "Win32_Graphics_Dwm",
+  "Win32_Storage_Xps",
+  "Win32_Graphics_Direct3D",
+  "Win32_Graphics_Direct3D11",
+  "Win32_Graphics_Direct3D_Fxc",
+  "Win32_Graphics_DirectComposition",
+  "Win32_Graphics_Dxgi",
+  "Win32_Graphics_Dxgi_Common",
+  "Win32_Graphics_Imaging",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Magnification"
+] }
+wasapi = "0.15"
+rustfft = "6"
+whatlang = "0.18.0"
+zip = { version = "4.2.0", default-features = false }

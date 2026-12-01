@@ -1,0 +1,337 @@
+- generic [ref=f3e3]:
+  - button [aria-hidden]:
+    - generic [aria-hidden]:
+      - generic: 05:00
+    - generic: 23:46
+  - generic [ref=f3e31]:
+    - banner [ref=f3e171]:
+      - generic [ref=f3e172]:
+        - generic [ref=f3e173]: Tue 17 Nov 2026
+        - generic [ref=f3e174]: 23:46
+    - generic [ref=f3e33]:
+      - region [aria-hidden]:
+        - generic:
+          - generic:
+            - heading [level=1]: Silence, for now
+            - paragraph: Play something and it lands here.
+        - generic:
+          - generic:
+            - generic:
+              - generic: 0:00
+              - button
+              - generic: "-0:00"
+            - generic:
+              - button
+              - generic:
+                - button
+                - button
+                - button
+              - generic:
+                - slider
+                - button
+      - region [aria-hidden]:
+        - generic:
+          - generic:
+            - generic:
+              - generic:
+                - generic: Drop files here
+                - generic: They stay exactly where they are. Click to select, drag out to move.
+          - generic:
+            - generic:
+              - generic: Clipboard
+              - button
+            - generic:
+              - generic [aria-hidden]: ⌘
+              - generic: Nothing copied yet
+              - generic: Copy anywhere, then click a card to paste it back.
+      - region [aria-hidden]:
+        - generic:
+          - generic:
+            - generic: Timer
+            - generic: 05:00
+            - generic:
+              - slider:
+                - generic [aria-hidden]:
+                  - generic: "10"
+                  - generic: "20"
+              - generic:
+                - generic:
+                  - generic: Ends
+                  - generic: 05:00
+                - generic:
+                  - generic: Elapsed
+                  - generic: 0:00
+          - generic:
+            - button: Start
+            - button [disabled]: Reset
+      - region [aria-hidden]:
+        - generic:
+          - generic:
+            - generic:
+              - generic: November 2026
+              - generic:
+                - button: ‹
+                - button: Today
+                - button: ›
+            - generic:
+              - generic:
+                - generic: M
+                - generic: T
+                - generic: W
+                - generic: T
+                - generic: F
+                - generic: S
+                - generic: S
+              - generic: "26"
+              - generic: "27"
+              - generic: "28"
+              - generic: "29"
+              - generic: "30"
+              - generic: "31"
+              - button: "1"
+              - button: "2"
+              - button: "3"
+              - button: "4"
+              - button: "5"
+              - button: "6"
+              - button: "7"
+              - button: "8"
+              - button: "9"
+              - button: "10"
+              - button: "11"
+              - button: "12"
+              - button: "13"
+              - button: "14"
+              - button: "15"
+              - button: "16"
+              - button: "17"
+              - button: "18"
+              - button: "19"
+              - button: "20"
+              - button: "21"
+              - button: "22"
+              - button: "23"
+              - button: "24"
+              - button: "25"
+              - button: "26"
+              - button: "27"
+              - button: "28"
+              - button: "29"
+          - generic:
+            - generic:
+              - generic: Today · TUE, 17 Nov
+              - button: +
+            - generic:
+              - generic:
+                - generic:
+                  - generic: Design Apple Dynamic Island
+                  - generic: Reminder
+              - generic:
+                - generic:
+                  - generic: Sync with core engineering team
+                  - generic: Reminder
+      - region [aria-hidden]:
+        - generic:
+          - generic:
+            - generic:
+              - generic:
+                - generic: Reminders
+                - generic: "2"
+              - button: Clear completed
+            - list:
+              - generic:
+                - button
+                - generic: Design Apple Dynamic Island
+                - button: ✕
+              - generic:
+                - button
+                - generic: Review quarterly sprint goals
+                - button: ✕
+              - generic:
+                - button
+                - generic: Sync with core engineering team
+                - button: ✕
+            - generic:
+              - generic [aria-hidden]: +
+              - textbox:
+                - /placeholder: Add a reminder…
+        - generic:
+          - generic:
+            - generic:
+              - generic: Focus
+              - generic: 25:00
+              - generic:
+                - generic: Round
+                - generic: 1 of 4
+            - generic:
+              - tablist:
+                - button: Focus
+                - button: Break
+                - button: Long
+              - generic:
+                - button:
+                  - generic: Start
+                - button
+      - region [aria-hidden]:
+        - generic:
+          - generic:
+            - generic:
+              - generic:
+                - generic: Total balance
+                - generic: November 2026 · this month
+              - generic: Rp 0
+              - generic:
+                - generic:
+                  - generic:
+                    - generic: Income
+                    - generic: + Rp 0
+                - generic:
+                  - generic:
+                    - generic: Expenses
+                    - generic: − Rp 0
+          - generic:
+            - generic:
+              - generic: History
+              - group:
+                - button: All
+                - button: In
+                - button: Out
+              - button
+            - list:
+              - generic:
+                - generic [aria-hidden]: +
+                - generic: No entries yet
+                - generic: Tap + to record income or an expense.
+      - region "Translate" [ref=f3e152]:
+        - generic [ref=f3e153]:
+          - generic [ref=f3e154]:
+            - generic [ref=f3e155] [cursor=pointer]:
+              - button "Previous language" [ref=f3e156]: ‹
+              - generic [ref=f3e157]: Detect language
+              - button "Next language" [ref=f3e158]: ›
+            - button "Swap languages" [ref=f3e159] [cursor=pointer]
+            - generic [ref=f3e162] [cursor=pointer]:
+              - button "Previous target language" [ref=f3e163]: ‹
+              - generic [ref=f3e164]: Indonesian
+              - button "Next target language" [ref=f3e165]: ›
+          - generic [ref=f3e166]:
+            - generic [ref=f3e167]:
+              - textbox "Type or paste text..." [ref=f3e168]
+              - generic: 0/800
+            - generic [ref=f3e169]: Translation
+        - generic [ref=f3e183]:
+          - generic [ref=f3e184]:
+            - generic [ref=f3e185]: From
+            - textbox "Search source language…" [active] [ref=f3e187]
+            - button "Close language list" [ref=f3e188] [cursor=pointer]
+          - listbox "Languages" [ref=f3e191]:
+            - option "Detect language auto" [selected] [ref=f3e192] [cursor=pointer]:
+              - generic [ref=f3e193]: Detect language
+              - generic [ref=f3e194]: auto
+            - option "Indonesian id" [ref=f3e195] [cursor=pointer]:
+              - generic [ref=f3e196]: Indonesian
+              - generic [ref=f3e197]: id
+            - option "English en" [ref=f3e198] [cursor=pointer]:
+              - generic [ref=f3e199]: English
+              - generic [ref=f3e200]: en
+            - option "Malay ms" [ref=f3e201] [cursor=pointer]:
+              - generic [ref=f3e202]: Malay
+              - generic [ref=f3e203]: ms
+            - option "Spanish es" [ref=f3e204] [cursor=pointer]:
+              - generic [ref=f3e205]: Spanish
+              - generic [ref=f3e206]: es
+            - option "French fr" [ref=f3e207] [cursor=pointer]:
+              - generic [ref=f3e208]: French
+              - generic [ref=f3e209]: fr
+            - option "German de" [ref=f3e210] [cursor=pointer]:
+              - generic [ref=f3e211]: German
+              - generic [ref=f3e212]: de
+            - option "Portuguese pt" [ref=f3e213] [cursor=pointer]:
+              - generic [ref=f3e214]: Portuguese
+              - generic [ref=f3e215]: pt
+            - option "Italian it" [ref=f3e216] [cursor=pointer]:
+              - generic [ref=f3e217]: Italian
+              - generic [ref=f3e218]: it
+            - option "Dutch nl" [ref=f3e219] [cursor=pointer]:
+              - generic [ref=f3e220]: Dutch
+              - generic [ref=f3e221]: nl
+            - option "Swedish sv" [ref=f3e222] [cursor=pointer]:
+              - generic [ref=f3e223]: Swedish
+              - generic [ref=f3e224]: sv
+            - option "Danish da" [ref=f3e225] [cursor=pointer]:
+              - generic [ref=f3e226]: Danish
+              - generic [ref=f3e227]: da
+            - option "Norwegian no" [ref=f3e228] [cursor=pointer]:
+              - generic [ref=f3e229]: Norwegian
+              - generic [ref=f3e230]: "no"
+            - option "Finnish fi" [ref=f3e231] [cursor=pointer]:
+              - generic [ref=f3e232]: Finnish
+              - generic [ref=f3e233]: fi
+            - option "Polish pl" [ref=f3e234] [cursor=pointer]:
+              - generic [ref=f3e235]: Polish
+              - generic [ref=f3e236]: pl
+            - option "Czech cs" [ref=f3e237] [cursor=pointer]:
+              - generic [ref=f3e238]: Czech
+              - generic [ref=f3e239]: cs
+            - option "Romanian ro" [ref=f3e240] [cursor=pointer]:
+              - generic [ref=f3e241]: Romanian
+              - generic [ref=f3e242]: ro
+            - option "Hungarian hu" [ref=f3e243] [cursor=pointer]:
+              - generic [ref=f3e244]: Hungarian
+              - generic [ref=f3e245]: hu
+            - option "Turkish tr" [ref=f3e246] [cursor=pointer]:
+              - generic [ref=f3e247]: Turkish
+              - generic [ref=f3e248]: tr
+            - option "Vietnamese vi" [ref=f3e249] [cursor=pointer]:
+              - generic [ref=f3e250]: Vietnamese
+              - generic [ref=f3e251]: vi
+            - option "Filipino tl" [ref=f3e252] [cursor=pointer]:
+              - generic [ref=f3e253]: Filipino
+              - generic [ref=f3e254]: tl
+            - option "Russian ru" [ref=f3e255] [cursor=pointer]:
+              - generic [ref=f3e256]: Russian
+              - generic [ref=f3e257]: ru
+            - option "Ukrainian uk" [ref=f3e258] [cursor=pointer]:
+              - generic [ref=f3e259]: Ukrainian
+              - generic [ref=f3e260]: uk
+            - option "Arabic ar" [ref=f3e261] [cursor=pointer]:
+              - generic [ref=f3e262]: Arabic
+              - generic [ref=f3e263]: ar
+            - option "Persian fa" [ref=f3e264] [cursor=pointer]:
+              - generic [ref=f3e265]: Persian
+              - generic [ref=f3e266]: fa
+            - option "Hebrew he" [ref=f3e267] [cursor=pointer]:
+              - generic [ref=f3e268]: Hebrew
+              - generic [ref=f3e269]: he
+            - option "Hindi hi" [ref=f3e270] [cursor=pointer]:
+              - generic [ref=f3e271]: Hindi
+              - generic [ref=f3e272]: hi
+            - option "Bengali bn" [ref=f3e273] [cursor=pointer]:
+              - generic [ref=f3e274]: Bengali
+              - generic [ref=f3e275]: bn
+            - option "Tamil ta" [ref=f3e276] [cursor=pointer]:
+              - generic [ref=f3e277]: Tamil
+              - generic [ref=f3e278]: ta
+            - option "Thai th" [ref=f3e279] [cursor=pointer]:
+              - generic [ref=f3e280]: Thai
+              - generic [ref=f3e281]: th
+            - option "Chinese zh" [ref=f3e282] [cursor=pointer]:
+              - generic [ref=f3e283]: Chinese
+              - generic [ref=f3e284]: zh
+            - option "Japanese ja" [ref=f3e285] [cursor=pointer]:
+              - generic [ref=f3e286]: Japanese
+              - generic [ref=f3e287]: ja
+            - option "Korean ko" [ref=f3e288] [cursor=pointer]:
+              - generic [ref=f3e289]: Korean
+              - generic [ref=f3e290]: ko
+            - option "Greek el" [ref=f3e291] [cursor=pointer]:
+              - generic [ref=f3e292]: Greek
+              - generic [ref=f3e293]: el
+    - generic [ref=f3e16]:
+      - button "Now playing" [ref=f3e66] [cursor=pointer]
+      - button "Shelf" [ref=f3e67] [cursor=pointer]
+      - button "Timer" [ref=f3e68] [cursor=pointer]
+      - button "Calendar" [ref=f3e69] [cursor=pointer]
+      - button "Reminders and focus" [ref=f3e70] [cursor=pointer]
+      - button "Money" [ref=f3e71] [cursor=pointer]
+      - button "Settings" [ref=f3e72] [cursor=pointer]

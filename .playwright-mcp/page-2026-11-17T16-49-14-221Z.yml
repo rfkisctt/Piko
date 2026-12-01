@@ -1,0 +1,228 @@
+- generic [ref=f9e3]:
+  - button [aria-hidden]:
+    - generic [aria-hidden]:
+      - generic: 05:00
+    - generic: 23:49
+  - generic [ref=f9e31]:
+    - banner:
+      - generic:
+        - generic: Tue 17 Nov 2026
+        - generic: 23:49
+    - generic [ref=f9e33]:
+      - region [aria-hidden]:
+        - generic:
+          - generic:
+            - heading [level=1]: Silence, for now
+            - paragraph: Play something and it lands here.
+        - generic:
+          - generic:
+            - generic:
+              - generic: 0:00
+              - button
+              - generic: "-0:00"
+            - generic:
+              - button
+              - generic:
+                - button
+                - button
+                - button
+              - generic:
+                - slider
+                - button
+      - region [aria-hidden]:
+        - generic:
+          - generic:
+            - generic:
+              - generic:
+                - generic: Drop files here
+                - generic: They stay exactly where they are. Click to select, drag out to move.
+          - generic:
+            - generic:
+              - generic: Clipboard
+              - button
+            - generic:
+              - generic [aria-hidden]: ⌘
+              - generic: Nothing copied yet
+              - generic: Copy anywhere, then click a card to paste it back.
+      - region [aria-hidden]:
+        - generic:
+          - generic:
+            - generic: Timer
+            - generic: 05:00
+            - generic:
+              - slider:
+                - generic [aria-hidden]:
+                  - generic: "10"
+                  - generic: "20"
+              - generic:
+                - generic:
+                  - generic: Ends
+                  - generic: 05:00
+                - generic:
+                  - generic: Elapsed
+                  - generic: 0:00
+          - generic:
+            - button: Start
+            - button [disabled]: Reset
+      - region "Calendar" [ref=f9e156]:
+        - generic [ref=f9e157]:
+          - generic [ref=f9e158]:
+            - generic [ref=f9e159]:
+              - generic [ref=f9e160]: November 2026
+              - generic [ref=f9e161]:
+                - button "Previous month" [ref=f9e162] [cursor=pointer]: ‹
+                - button "Today" [ref=f9e163] [cursor=pointer]
+                - button "Next month" [ref=f9e164] [cursor=pointer]: ›
+            - generic [ref=f9e165]:
+              - generic [ref=f9e166]:
+                - generic [ref=f9e167]: M
+                - generic [ref=f9e168]: T
+                - generic [ref=f9e169]: W
+                - generic [ref=f9e170]: T
+                - generic [ref=f9e171]: F
+                - generic [ref=f9e172]: S
+                - generic [ref=f9e173]: S
+              - generic [ref=f9e174] [cursor=pointer]: "26"
+              - generic [ref=f9e175] [cursor=pointer]: "27"
+              - generic [ref=f9e176] [cursor=pointer]: "28"
+              - generic [ref=f9e177] [cursor=pointer]: "29"
+              - generic [ref=f9e178] [cursor=pointer]: "30"
+              - generic [ref=f9e179] [cursor=pointer]: "31"
+              - button "1" [ref=f9e180] [cursor=pointer]
+              - button "2" [ref=f9e181] [cursor=pointer]
+              - button "3" [ref=f9e182] [cursor=pointer]
+              - button "4" [ref=f9e183] [cursor=pointer]
+              - button "5" [ref=f9e184] [cursor=pointer]
+              - button "6" [ref=f9e185] [cursor=pointer]
+              - button "7" [ref=f9e186] [cursor=pointer]
+              - button "8" [ref=f9e187] [cursor=pointer]
+              - button "9" [ref=f9e188] [cursor=pointer]
+              - button "10" [ref=f9e189] [cursor=pointer]
+              - button "11" [ref=f9e190] [cursor=pointer]
+              - button "12" [ref=f9e191] [cursor=pointer]
+              - button "13" [ref=f9e192] [cursor=pointer]
+              - button "14" [ref=f9e193] [cursor=pointer]
+              - button "15" [ref=f9e194] [cursor=pointer]
+              - button "16" [ref=f9e195] [cursor=pointer]
+              - button "17" [ref=f9e196] [cursor=pointer]
+              - button "18" [ref=f9e197] [cursor=pointer]
+              - button "19" [ref=f9e198] [cursor=pointer]
+              - button "20" [ref=f9e199] [cursor=pointer]
+              - button "21" [ref=f9e200] [cursor=pointer]
+              - button "22" [ref=f9e201] [cursor=pointer]
+              - button "23" [ref=f9e202] [cursor=pointer]
+              - button "24" [ref=f9e203] [cursor=pointer]
+              - button "25" [ref=f9e204] [cursor=pointer]
+              - button "26" [ref=f9e205] [cursor=pointer]
+              - button "27" [ref=f9e206] [cursor=pointer]
+              - button "28" [ref=f9e207] [cursor=pointer]
+              - button "29" [ref=f9e208] [cursor=pointer]
+          - generic [ref=f9e209]:
+            - generic [ref=f9e210]:
+              - generic [ref=f9e211]: Today · TUE, 17 Nov
+              - button "Add plan" [ref=f9e212] [cursor=pointer]: +
+            - generic [ref=f9e213]:
+              - generic [ref=f9e216]:
+                - generic [ref=f9e217]: Design Apple Dynamic Island
+                - generic [ref=f9e218]: Reminder
+              - generic [ref=f9e221]:
+                - generic [ref=f9e222]: Sync with core engineering team
+                - generic [ref=f9e223]: Reminder
+      - region [aria-hidden]:
+        - generic:
+          - generic:
+            - generic:
+              - generic:
+                - generic: Reminders
+                - generic: "2"
+              - button: Clear completed
+            - list:
+              - generic:
+                - button
+                - generic: Design Apple Dynamic Island
+                - button: ✕
+              - generic:
+                - button
+                - generic: Review quarterly sprint goals
+                - button: ✕
+              - generic:
+                - button
+                - generic: Sync with core engineering team
+                - button: ✕
+            - generic:
+              - generic [aria-hidden]: +
+              - textbox:
+                - /placeholder: Add a reminder…
+        - generic:
+          - generic:
+            - generic:
+              - generic: Focus
+              - generic: 25:00
+              - generic:
+                - generic: Round
+                - generic: 1 of 4
+            - generic:
+              - tablist:
+                - button: Focus
+                - button: Break
+                - button: Long
+              - generic:
+                - button:
+                  - generic: Start
+                - button
+      - region [aria-hidden]:
+        - generic:
+          - generic:
+            - generic:
+              - generic:
+                - generic: Total balance
+                - generic: Nov 2026
+              - generic: Rp 0
+              - generic:
+                - generic:
+                  - generic:
+                    - generic: Income
+                    - generic: + Rp 0
+                - generic:
+                  - generic:
+                    - generic: Expenses
+                    - generic: − Rp 0
+          - generic:
+            - generic:
+              - generic: History
+              - group:
+                - button: All
+                - button: In
+                - button: Out
+              - button
+            - list:
+              - generic:
+                - generic [aria-hidden]: +
+                - generic: No entries yet
+                - generic: Tap + to record income or an expense.
+      - region [aria-hidden]:
+        - generic:
+          - generic:
+            - generic:
+              - button: ‹
+              - generic: Detect language
+              - button: ›
+            - button
+            - generic:
+              - button: ‹
+              - generic: Indonesian
+              - button: ›
+          - generic:
+            - generic:
+              - textbox:
+                - /placeholder: Type or paste text...
+              - generic: 0/800
+            - generic: Translation
+    - generic [ref=f9e16]:
+      - button "Now playing" [ref=f9e57] [cursor=pointer]
+      - button "Shelf" [ref=f9e58] [cursor=pointer]
+      - button "Timer" [ref=f9e59] [cursor=pointer]
+      - button "Calendar" [ref=f9e60] [cursor=pointer]
+      - button "Reminders and focus" [ref=f9e61] [cursor=pointer]
+      - button "Money" [ref=f9e62] [cursor=pointer]
+      - button "Settings" [ref=f9e63] [cursor=pointer]

@@ -1,0 +1,414 @@
+/* Piko Desktop Clock — Apple Lock Screen style desktop widget.
+   The window is 100% transparent. Solid Layer paints crisp vector text; Liquid
+   Glass renders refracting glass digits only (never a glass background plate). */
+
+@font-face {
+  font-family: "SF Pro";
+  src: url("/fonts/SF-Pro.woff2") format("woff2");
+  font-weight: 1 1000;
+  font-style: normal;
+  font-display: block;
+}
+
+@font-face {
+  font-family: "Clock Tall";
+  src: url("/fonts/clock/tall.ttf") format("truetype");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: block;
+}
+
+@font-face {
+  font-family: "Clock Rounded";
+  src: url("/fonts/clock/rounded.ttf") format("truetype");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: block;
+}
+
+@font-face {
+  font-family: "Clock Rail";
+  src: url("/fonts/clock/rail.ttf") format("truetype");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: block;
+}
+
+@font-face {
+  font-family: "Clock Stencil";
+  src: url("/fonts/clock/stencil.ttf") format("truetype");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: block;
+}
+
+@font-face {
+  font-family: "Clock Black";
+  src: url("/fonts/clock/black.ttf") format("truetype");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: block;
+}
+
+@font-face {
+  font-family: "Clock Date";
+  src: url("/fonts/clock/datetext.otf") format("opentype");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: block;
+}
+
+:root {
+  --dc-color: #ffffff;
+  --dc-size: 92px;
+  --dc-stretch: 1;
+  --dc-date-size: 15px;
+  --dc-font: "SF Pro", "Segoe UI", system-ui, sans-serif;
+  --dc-weight: 600;
+  --dc-font-stretch: normal;
+  --dc-tracking: -0.02em;
+  --dc-radius: 30px;
+  --dc-visual-h: 92px;
+  --dc-spring: cubic-bezier(0.32, 0.72, 0, 1);
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: transparent;
+  font-family: var(--dc-font);
+  -webkit-font-smoothing: antialiased;
+  font-synthesis: none;
+  text-rendering: geometricPrecision;
+}
+
+body {
+  opacity: 0;
+}
+
+body.is-ready {
+  opacity: 1;
+}
+
+.dc {
+  position: fixed;
+  inset: 0;
+  opacity: 1;
+  transition: opacity 0.26s var(--dc-spring);
+}
+
+.dc.is-hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* ── the plate ─────────────────────────────────────────────────────── */
+
+.dc-surface {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--dc-radius);
+  overflow: hidden;
+  isolation: isolate;
+  background: transparent;
+  box-shadow: none;
+}
+
+/* Glyph-only WebGL Liquid Glass canvas: transparent everywhere outside digits. */
+.dc-glass-digits {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 1;
+  display: block;
+}
+
+.dc[data-material="solid"] .dc-glass-digits {
+  display: none;
+}
+
+.dc[data-material="solid"] .dc-time {
+  opacity: var(--dc-solid-opacity, 1);
+}
+
+.dc[data-material="glass"] .dc-time {
+  color: rgba(255, 255, 255, 0.72);
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
+}
+
+.dc[data-material="glass"].has-glass-frame .dc-time {
+  color: transparent;
+  opacity: 0;
+  text-shadow: none;
+}
+
+/* ── content ───────────────────────────────────────────────────────── */
+
+.dc-inner {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 20px 24px;
+}
+
+.dc-date {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: "Clock Date", "SF Pro", "Segoe UI", system-ui, sans-serif;
+  font-size: var(--dc-date-size);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  font-variant-numeric: lining-nums tabular-nums;
+  line-height: 1.2;
+  color: var(--dc-color);
+  opacity: 0.88;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.26);
+  transition:
+    color 0.3s ease,
+    opacity 0.3s ease;
+}
+
+.dc-date[hidden] {
+  display: none;
+}
+
+.dc[data-material="glass"] .dc-date {
+  color: rgba(255, 255, 255, 0.88);
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.36);
+}
+
+.dc-time-wrap {
+  position: relative;
+  width: 100%;
+  height: var(--dc-visual-h);
+  flex: 0 0 auto;
+  overflow: visible;
+}
+
+.dc-time {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transform-origin: 50% 50%;
+  white-space: nowrap;
+  font-family: var(--dc-font);
+  font-size: var(--dc-size);
+  font-weight: var(--dc-weight);
+  font-stretch: var(--dc-font-stretch);
+  letter-spacing: var(--dc-tracking);
+  line-height: 1;
+  font-variant-numeric: lining-nums tabular-nums;
+  color: var(--dc-color);
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.18);
+  transition: color 0.3s ease;
+}
+
+.dc:not(.is-stretching) .dc-time {
+  transition:
+    color 0.3s ease,
+    transform 0.18s var(--dc-spring);
+}
+
+.dc-meridiem {
+  position: absolute;
+  font-family: var(--dc-font);
+  font-weight: var(--dc-weight);
+  font-stretch: var(--dc-font-stretch);
+  letter-spacing: 0.02em;
+  line-height: 1;
+  color: var(--dc-color);
+  opacity: 0.9;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.25);
+  transition: color 0.3s ease;
+}
+
+.dc[data-material="glass"] .dc-meridiem {
+  color: rgba(255, 255, 255, 0.88);
+}
+
+.dc-meridiem[hidden] {
+  display: none;
+}
+
+/* ── chrome (hover / edit only) ────────────────────────────────────── */
+
+.dc-toolbar {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 4px 0 8px;
+  border-radius: 999px;
+  background: rgba(28, 28, 32, 0.86);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.14);
+  opacity: 0;
+  transform: translateY(-3px) scale(0.97);
+  pointer-events: none;
+  transition:
+    opacity 0.18s ease,
+    transform 0.24s var(--dc-spring);
+}
+
+.dc[data-chrome="on"] .dc-toolbar {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+
+.dc-toolbar-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: rgba(255, 255, 255, 0.62);
+  white-space: nowrap;
+}
+
+.dc-toolbar-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #30d158;
+  box-shadow: 0 0 0 2px rgba(48, 209, 88, 0.16);
+}
+
+.dc-tool-btn {
+  display: inline-grid;
+  place-items: center;
+  height: 18px;
+  min-width: 18px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.92);
+  font-family: "SF Pro", "Segoe UI", system-ui, sans-serif;
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.18s var(--dc-spring);
+}
+
+.dc-tool-btn:hover {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+.dc-tool-btn:active {
+  transform: scale(0.94);
+}
+
+.dc-tool-btn svg {
+  width: 11px;
+  height: 11px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Subtle outline only while hovering/editing so drag area is legible. */
+.dc[data-chrome="on"] .dc-surface::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22);
+}
+
+/* The bounded stretch grip on the bottom edge (100%..175%). */
+.dc-stretch {
+  position: absolute;
+  left: 50%;
+  bottom: 4px;
+  z-index: 6;
+  width: 48px;
+  height: 14px;
+  display: grid;
+  place-items: center;
+  transform: translateX(-50%) translateY(4px);
+  opacity: 0;
+  pointer-events: none;
+  cursor: ns-resize;
+  transition:
+    opacity 0.18s ease,
+    transform 0.24s var(--dc-spring);
+}
+
+.dc-stretch i {
+  width: 28px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.78);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+
+.dc-stretch[hidden] {
+  display: none;
+}
+
+.dc[data-chrome="on"] .dc-stretch:not([hidden]) {
+  opacity: 1;
+  transform: translateX(-50%);
+  pointer-events: auto;
+}
+
+/* ── measurement ───────────────────────────────────────────────────── */
+
+.dc-measure {
+  position: fixed;
+  left: -20000px;
+  top: 0;
+  visibility: hidden;
+  pointer-events: none;
+  white-space: nowrap;
+  line-height: 1;
+  font-variant-numeric: lining-nums tabular-nums;
+}
+
+body.is-demo {
+  background: #0a0c12 url("/style-bg.webp") center / cover no-repeat;
+}
+
+@media (forced-colors: active) {
+  .dc-surface {
+    background: Canvas;
+    border: 1px solid CanvasText;
+  }
+
+  .dc-time,
+  .dc-date,
+  .dc-meridiem {
+    color: CanvasText;
+  }
+}

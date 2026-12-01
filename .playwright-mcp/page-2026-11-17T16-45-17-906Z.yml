@@ -1,0 +1,216 @@
+- generic [ref=f3e3]:
+  - button [aria-hidden]:
+    - generic [aria-hidden]:
+      - generic: 05:00
+    - generic: 23:45
+  - generic [ref=f3e33]:
+    - region [aria-hidden]:
+      - generic:
+        - generic:
+          - heading [level=1]: Silence, for now
+          - paragraph: Play something and it lands here.
+      - generic:
+        - generic:
+          - generic:
+            - generic: 0:00
+            - button
+            - generic: "-0:00"
+          - generic:
+            - button
+            - generic:
+              - button
+              - button
+              - button
+            - generic:
+              - slider
+              - button
+    - region [aria-hidden]:
+      - generic:
+        - generic:
+          - generic:
+            - generic:
+              - generic: Drop files here
+              - generic: They stay exactly where they are. Click to select, drag out to move.
+        - generic:
+          - generic:
+            - generic: Clipboard
+            - button
+          - generic:
+            - generic [aria-hidden]: ⌘
+            - generic: Nothing copied yet
+            - generic: Copy anywhere, then click a card to paste it back.
+    - region [aria-hidden]:
+      - generic:
+        - generic:
+          - generic: Timer
+          - generic: 05:00
+          - generic:
+            - slider:
+              - generic [aria-hidden]:
+                - generic: "10"
+                - generic: "20"
+            - generic:
+              - generic:
+                - generic: Ends
+                - generic: 05:00
+              - generic:
+                - generic: Elapsed
+                - generic: 0:00
+        - generic:
+          - button: Start
+          - button [disabled]: Reset
+    - region [aria-hidden]:
+      - generic:
+        - generic:
+          - generic:
+            - generic: November 2026
+            - generic:
+              - button: ‹
+              - button: Today
+              - button: ›
+          - generic:
+            - generic:
+              - generic: M
+              - generic: T
+              - generic: W
+              - generic: T
+              - generic: F
+              - generic: S
+              - generic: S
+            - generic: "26"
+            - generic: "27"
+            - generic: "28"
+            - generic: "29"
+            - generic: "30"
+            - generic: "31"
+            - button: "1"
+            - button: "2"
+            - button: "3"
+            - button: "4"
+            - button: "5"
+            - button: "6"
+            - button: "7"
+            - button: "8"
+            - button: "9"
+            - button: "10"
+            - button: "11"
+            - button: "12"
+            - button: "13"
+            - button: "14"
+            - button: "15"
+            - button: "16"
+            - button: "17"
+            - button: "18"
+            - button: "19"
+            - button: "20"
+            - button: "21"
+            - button: "22"
+            - button: "23"
+            - button: "24"
+            - button: "25"
+            - button: "26"
+            - button: "27"
+            - button: "28"
+            - button: "29"
+        - generic:
+          - generic:
+            - generic: Today · TUE, 17 Nov
+            - button: +
+          - generic:
+            - generic:
+              - generic:
+                - generic: Design Apple Dynamic Island
+                - generic: Reminder
+            - generic:
+              - generic:
+                - generic: Sync with core engineering team
+                - generic: Reminder
+    - region [aria-hidden]:
+      - generic:
+        - generic:
+          - generic:
+            - generic:
+              - generic: Reminders
+              - generic: "2"
+            - button: Clear completed
+          - list:
+            - generic:
+              - button
+              - generic: Design Apple Dynamic Island
+              - button: ✕
+            - generic:
+              - button
+              - generic: Review quarterly sprint goals
+              - button: ✕
+            - generic:
+              - button
+              - generic: Sync with core engineering team
+              - button: ✕
+          - generic:
+            - generic [aria-hidden]: +
+            - textbox:
+              - /placeholder: Add a reminder…
+      - generic:
+        - generic:
+          - generic:
+            - generic: Focus
+            - generic: 25:00
+            - generic:
+              - generic: Round
+              - generic: 1 of 4
+          - generic:
+            - tablist:
+              - button: Focus
+              - button: Break
+              - button: Long
+            - generic:
+              - button:
+                - generic: Start
+              - button
+    - region [aria-hidden]:
+      - generic:
+        - generic:
+          - generic:
+            - generic:
+              - generic: Total balance
+              - generic: November 2026 · this month
+            - generic: Rp 0
+            - generic:
+              - generic:
+                - generic:
+                  - generic: Income
+                  - generic: + Rp 0
+              - generic:
+                - generic:
+                  - generic: Expenses
+                  - generic: − Rp 0
+        - generic:
+          - generic:
+            - generic: History
+            - group:
+              - button: All
+              - button: In
+              - button: Out
+            - button
+          - list:
+            - generic:
+              - generic [aria-hidden]: +
+              - generic: No entries yet
+              - generic: Tap + to record income or an expense.
+    - region "Translate" [ref=f3e152]:
+      - generic [ref=f3e153]:
+        - generic [ref=f3e154]:
+          - generic [ref=f3e155] [cursor=pointer]:
+            - button "Previous language" [ref=f3e156]: ‹
+            - generic [ref=f3e157]: Detect language
+            - button "Next language" [ref=f3e158]: ›
+          - button "Swap languages" [ref=f3e159] [cursor=pointer]
+          - generic [ref=f3e162] [cursor=pointer]:
+            - button "Previous target language" [ref=f3e163]: ‹
+            - generic [ref=f3e164]: Indonesian
+            - button "Next target language" [ref=f3e165]: ›
+        - generic [ref=f3e166]:
+          - generic [ref=f3e167]:
+            - textbox "Type or paste text..." [active] [ref=f3e168]
+            - generic: 0/800
+          - generic [ref=f3e169]: Translation

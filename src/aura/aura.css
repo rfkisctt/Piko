@@ -1,0 +1,335 @@
+/* The agent aura: a screen-edge glow, drawn on a transparent, click-through
+   window over the whole display. It never carries text or controls — the notch
+   already does that — so the only thing on screen is colour. */
+
+:root {
+  --aura-rgb: 69 143 255;
+  /* The pointer is always a dark body with a white edge, whatever the aura
+     colour — only the name badge borrows the live accent. */
+  --cursor-fill: #1a1a1e;
+  --cursor-stroke: #ffffff;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: transparent;
+  pointer-events: none;
+  user-select: none;
+}
+
+.aura {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  opacity: 1;
+  transition: opacity 620ms cubic-bezier(0.22, 0.61, 0.36, 1);
+  will-change: opacity;
+}
+
+.aura.is-off {
+  opacity: 0;
+}
+
+/* Two passes: a tight rim that reads as the edge of the display, then a wide
+   haze that bleeds the same colour into the wallpaper. */
+.aura-edge,
+.aura-haze {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: 0;
+}
+
+.aura-edge {
+  box-shadow:
+    inset 0 0 2px 1px rgb(var(--aura-rgb) / 0.5),
+    inset 0 0 34px 2px rgb(var(--aura-rgb) / 0.42),
+    inset 0 0 86px 10px rgb(var(--aura-rgb) / 0.2);
+  animation: auraBreath 5.4s ease-in-out infinite alternate;
+}
+
+.aura-haze {
+  box-shadow:
+    inset 0 0 160px 44px rgb(var(--aura-rgb) / 0.2),
+    inset 0 0 320px 120px rgb(var(--aura-rgb) / 0.1);
+  filter: saturate(1.1);
+  animation: auraHaze 7.8s ease-in-out infinite alternate;
+}
+
+/* Waiting is the one state that asks for attention: brighter, and slower, so
+   it reads as a held breath rather than the busy working pulse. */
+.aura[data-state="waiting"] .aura-edge {
+  animation-duration: 3.2s;
+  box-shadow:
+    inset 0 0 2px 1px rgb(var(--aura-rgb) / 0.72),
+    inset 0 0 44px 4px rgb(var(--aura-rgb) / 0.56),
+    inset 0 0 110px 14px rgb(var(--aura-rgb) / 0.27);
+}
+
+.aura[data-state="waiting"] .aura-haze {
+  animation-duration: 4.6s;
+  box-shadow:
+    inset 0 0 200px 58px rgb(var(--aura-rgb) / 0.27),
+    inset 0 0 380px 150px rgb(var(--aura-rgb) / 0.14);
+}
+
+.aura[data-state="done"] .aura-edge,
+.aura[data-state="error"] .aura-edge {
+  animation: none;
+  box-shadow: inset 0 0 26px 2px rgb(var(--aura-rgb) / 0.3);
+}
+
+.aura[data-state="done"] .aura-haze,
+.aura[data-state="error"] .aura-haze {
+  animation: none;
+  box-shadow: inset 0 0 150px 40px rgb(var(--aura-rgb) / 0.14);
+}
+
+@keyframes auraBreath {
+  0% {
+    opacity: 0.62;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes auraHaze {
+  0% {
+    opacity: 0.58;
+    transform: scale(0.994);
+  }
+  100% {
+    opacity: 0.92;
+    transform: scale(1);
+  }
+}
+
+/* ── agent cursor ─────────────────────────────────────────────────────
+   A painted pointer that rests where the agent last acted and springs to the
+   next target. Its tip is the element's centre; the pill says only "Piko".
+   Nothing here is interactive — the window is click-through. */
+
+.agent-cursor {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  z-index: 3;
+  opacity: 0;
+  transform: translate3d(50vw, 8px, 0);
+  transition: opacity 180ms ease;
+  pointer-events: none;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.agent-cursor[data-active="true"] {
+  opacity: 1;
+}
+
+.agent-cursor-arrow {
+  position: absolute;
+  left: -12.5px;
+  top: -2.5px;
+}
+
+/* The rotation anchor is the pointer tip, so the tilt never shifts the point
+   the agent is aiming at. No shadow: the white stroke is the only edge. */
+.agent-cursor-arrow svg {
+  display: block;
+  transform-origin: 12.5px 2.5px;
+  shape-rendering: geometricPrecision;
+  transform: rotate(-28deg);
+}
+
+/* A soft dot that follows the same point with a CSS transition, so the pointer
+   leaves a short wake instead of teleporting between elements. */
+.agent-cursor-trail {
+  position: absolute;
+  left: -7px;
+  top: -7px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgb(var(--aura-rgb) / 0.6), rgb(var(--aura-rgb) / 0) 70%);
+  filter: blur(2px);
+  opacity: 0.85;
+  pointer-events: none;
+  transition: transform 160ms linear;
+  will-change: transform;
+}
+
+/* One ripple per click or key press, anchored on the pointer tip. */
+.agent-cursor-ripple {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 9px;
+  height: 9px;
+  margin: -4.5px 0 0 -4.5px;
+  border: 2px solid rgb(var(--aura-rgb) / 0.9);
+  border-radius: 50%;
+  opacity: 0;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+.agent-cursor-ripple.is-on {
+  animation: cursorRipple 540ms cubic-bezier(0.2, 0.65, 0.3, 1) forwards;
+}
+
+@keyframes cursorRipple {
+  0% {
+    opacity: 0.95;
+    transform: scale(0.35);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(5.2);
+  }
+}
+
+/* A caret beside the arrow while the agent is typing. */
+.agent-cursor-caret {
+  position: absolute;
+  left: 2px;
+  top: -1px;
+  width: 2px;
+  height: 19px;
+  border-radius: 1px;
+  background: rgb(var(--aura-rgb) / 0.95);
+  box-shadow: 0 0 9px rgb(var(--aura-rgb) / 0.75);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.agent-cursor[data-status="type"] .agent-cursor-caret {
+  opacity: 1;
+  animation: cursorCaret 1s steps(1, end) infinite;
+}
+
+@keyframes cursorCaret {
+  0%,
+  49% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
+/* A rounded, borderless pill, kept clear of the arrow. Its background is the
+   live aura colour, so it follows blue / green / whatever rim was picked. */
+.agent-cursor-label {
+  position: absolute;
+  left: 28px;
+  top: 13px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 8px;
+  color: #fff;
+  background: rgb(var(--aura-rgb) / 0.94);
+  font: 600 11px/1.3 "Segoe UI Variable Text", "Segoe UI", -apple-system, sans-serif;
+  letter-spacing: 0.005em;
+  white-space: nowrap;
+}
+
+.agent-cursor[data-edge="left"] .agent-cursor-label {
+  left: auto;
+  right: 28px;
+}
+
+/* ── demo only ─────────────────────────────────────────────────────────
+   A browser has no desktop behind the window, so the demo paints one. The
+   real window never shows any of this. */
+
+.demo-desktop {
+  display: none;
+}
+
+body.demo .demo-desktop {
+  display: block;
+  position: fixed;
+  inset: 0;
+  background:
+    radial-gradient(90% 80% at 18% 6%, rgba(255, 143, 92, 0.34), transparent 62%),
+    radial-gradient(80% 90% at 88% 4%, rgba(88, 120, 255, 0.3), transparent 60%),
+    linear-gradient(152deg, #2b2233 0%, #1b2030 48%, #0d1119 100%);
+}
+
+.demo-window {
+  position: absolute;
+  top: 24%;
+  left: 50%;
+  width: min(640px, 62vw);
+  height: 46%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px 22px;
+  border-radius: 14px;
+  background: rgba(14, 15, 20, 0.82);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.06),
+    0 30px 80px rgba(0, 0, 0, 0.45);
+}
+
+.demo-dot {
+  width: 9px;
+  height: 9px;
+  margin-right: 3px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.18);
+  display: inline-block;
+}
+
+.demo-line,
+.demo-code {
+  display: block;
+  height: 8px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.demo-code {
+  height: 6px;
+  margin-left: 22px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aura-edge,
+  .aura-haze {
+    animation: none;
+  }
+  .aura {
+    transition: none;
+  }
+  .agent-cursor {
+    transition: none;
+  }
+  .agent-cursor-arrow svg {
+    transition: none;
+  }
+  .agent-cursor-trail {
+    transition: none;
+  }
+  .agent-cursor-ripple.is-on,
+  .agent-cursor[data-status="type"] .agent-cursor-caret {
+    animation: none;
+  }
+}

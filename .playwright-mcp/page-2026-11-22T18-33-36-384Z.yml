@@ -1,0 +1,54 @@
+- generic [ref=f103e2]:
+  - complementary [ref=f103e3]:
+    - generic [ref=f103e4]:
+      - button "Close settings" [ref=f103e5]
+      - button "Minimize settings" [ref=f103e8]
+    - searchbox "Search settings" [ref=f103e14]
+    - navigation "Settings sections" [ref=f103e15]:
+      - button "General" [ref=f103e16]
+      - button "Shortcuts" [ref=f103e22]
+      - button "Appearance" [ref=f103e28]
+      - button "Piko AI" [ref=f103e34]
+      - button "Skills & MCP" [ref=f103e41]
+      - button "Display" [ref=f103e48]
+      - button "Status ring" [ref=f103e54]
+      - button "Music and lyrics" [ref=f103e60]
+      - button "Timer" [ref=f103e67]
+      - button "Shelf" [ref=f103e73]
+      - button "Calendar" [ref=f103e80]
+      - button "To-do" [ref=f103e88]
+      - button "Pomodoro" [ref=f103e94]
+      - button "Notifications" [ref=f103e100]
+      - button "HUD & popups" [ref=f103e106]
+      - button "About" [ref=f103e112]
+  - main [ref=f103e117]:
+    - generic [ref=f103e118]:
+      - group "Pane history" [ref=f103e119]:
+        - button "Back" [disabled] [ref=f103e120]
+        - button "Forward" [disabled] [ref=f103e123]
+      - heading "General" [level=1] [ref=f103e126]
+    - generic [ref=f103e128]:
+      - generic [ref=f103e129]:
+        - heading "Startup" [level=2] [ref=f103e130]
+        - generic [ref=f103e132]:
+          - generic [ref=f103e133]:
+            - generic [ref=f103e134]: Open at login
+            - generic [ref=f103e135]: Start Piko with Windows so the notch is always there.
+          - switch "Open at login" [checked] [ref=f103e137] [cursor=pointer]
+      - generic [ref=f103e138]:
+        - heading "Opening" [level=2] [ref=f103e139]
+        - generic [ref=f103e140]:
+          - generic [ref=f103e141]:
+            - generic [ref=f103e142]:
+              - generic [ref=f103e143]: Open the notch
+              - generic [ref=f103e144]: Hovering is macOS-fast; clicking keeps the bar still.
+            - generic [ref=f103e145]:
+              - button "Hover" [ref=f103e147]
+              - button "Click" [ref=f103e148]
+          - generic [ref=f103e149]:
+            - generic [ref=f103e150]:
+              - generic [ref=f103e151]: Clock
+              - generic [ref=f103e152]: 24-hour time reads 14:05 instead of 2:05 PM.
+            - generic [ref=f103e153]:
+              - button "12-hour" [ref=f103e155]
+              - button "24-hour" [ref=f103e156]

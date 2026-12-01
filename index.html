@@ -1,0 +1,704 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#050505" />
+    <title>Piko</title>
+    <style>
+      /* Before the bundle's stylesheet lands: no scrollbar, no half-built
+         notch on the opening frame. Boot paints first, then lets it in. */
+      html,
+      body {
+        margin: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: transparent;
+      }
+
+      .notch {
+        opacity: 0;
+      }
+
+      body.is-ready .notch {
+        opacity: 1;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="stage" id="stage">
+      <div class="notch" id="notch" data-mode="idle" data-page="now">
+        <svg class="shoulder shoulder-left" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+          <path d="M0 0H100V100A100 100 0 0 0 0 0Z" />
+        </svg>
+        <svg class="shoulder shoulder-right" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+          <path d="M100 0H0V100A100 100 0 0 1 100 0Z" />
+        </svg>
+
+        <div class="surface" id="surface">
+          <div class="wash" aria-hidden="true"></div>
+          <div class="rim" aria-hidden="true"><canvas class="rim-canvas"></canvas></div>
+          <div class="shelf-water" id="shelf-water" aria-hidden="true">
+            <canvas class="splash-canvas" id="splash-canvas"></canvas>
+          </div>
+
+          <button class="idle" id="idle" type="button" aria-label="Open Piko">
+            <div class="idle-timer" id="idle-timer" aria-hidden="true">
+              <span class="idle-timer-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24">
+                  <path class="dial-crown" d="M9.9 2.7h4.2" />
+                  <path class="dial-crown" d="M12 2.9v2.5" />
+                  <circle class="dial-track" cx="12" cy="14.6" r="8" />
+                  <circle class="dial-arc" id="idle-dial-arc" cx="12" cy="14.6" r="8"
+                    transform="rotate(-90 12 14.6)" />
+                  <path class="dial-hand timer-hand" id="idle-dial-hand" d="M12 14.6V9.5" />
+                </svg>
+              </span>
+              <span class="idle-timer-text" id="idle-timer-text">00:00</span>
+            </div>
+            <div class="idle-status" id="idle-status">
+              <span class="idle-left">
+                <span class="battery idle-charge" id="idle-charge" aria-hidden="true"></span>
+                <span class="idle-art" id="idle-art" aria-hidden="true">
+                  <img id="idle-art-img" alt="" draggable="false" />
+                </span>
+              </span>
+              <span class="idle-center">
+                <span class="idle-time" id="idle-time">--:--</span>
+              </span>
+              <span class="idle-right">
+                <span class="bars idle-bars" id="idle-bars" aria-hidden="true">
+                  <i></i><i></i><i></i><i></i><i></i>
+                </span>
+              </span>
+            </div>
+
+            <div class="idle-lyric" id="idle-lyric" aria-hidden="true">
+              <div class="idle-lyric-window" id="idle-lyric-window">
+                <div class="idle-lyric-track" id="idle-lyric-track"></div>
+              </div>
+            </div>
+          </button>
+
+          <div class="expanded" id="expanded" aria-hidden="true">
+            <header class="header">
+              <div class="header-side header-left">
+                <button class="shelf-select" id="shelf-select" type="button" hidden>Select all</button>
+              </div>
+              <div class="header-center">
+                <span class="battery header-batt" id="header-ring" aria-hidden="true"></span>
+                <span class="header-date" id="header-date">--- -- ---</span>
+                <span class="header-clock" id="header-clock">--:--</span>
+              </div>
+              <div class="header-side header-right">
+                <div class="pillbar" id="pillbar" aria-label="Quick actions">
+                  <span class="pillbar-thumb" id="pillbar-thumb" aria-hidden="true"></span>
+                  <button class="pillbar-btn" id="pill-drop" type="button" aria-label="Open drop files"></button>
+                  <button class="pillbar-btn" id="pill-clip" type="button" aria-label="Open clipboard history"></button>
+                </div>
+                <span class="bars header-bars" id="header-bars" aria-hidden="true">
+                  <i></i><i></i><i></i><i></i><i></i>
+                </span>
+              </div>
+            </header>
+
+            <div class="viewport" id="viewport">
+              <div class="track" id="track">
+                <section class="page page-now" id="page-now" aria-label="Now playing">
+                  <div class="now-main">
+                    <div class="art" id="art">
+                      <div class="art-inner" id="art-inner">
+                        <img id="art-img" alt="" draggable="false" />
+                        <img id="art-img-back" class="art-back" alt="" draggable="false" aria-hidden="true" />
+                      </div>
+                      <div class="art-fallback" id="art-fallback"></div>
+                    </div>
+                    <div class="now-copy">
+                      <div class="eyebrow">
+                        <span class="status-dot" id="source-dot"></span>
+                        <span id="media-source">Nothing playing</span>
+                      </div>
+                      <h1 id="media-title">Not Playing</h1>
+                      <p id="media-artist">Play something and it lands here.</p>
+                    </div>
+                  </div>
+
+                  <div class="now-lower">
+                    <div class="media-side" id="media-side">
+                      <div class="progress">
+                        <span class="time" id="elapsed">0:00</span>
+                        <button class="seek" id="seek" type="button" aria-label="Seek">
+                          <span class="seek-fill" id="seek-fill"></span>
+                        </button>
+                        <span class="time time-right" id="remaining">-0:00</span>
+                      </div>
+                      <div class="controls">
+                        <button class="icon-btn small-control" id="lyrics-mini" type="button" aria-label="Lyrics"></button>
+                        <div class="transport">
+                          <button class="icon-btn" id="prev" type="button" aria-label="Previous"></button>
+                          <button class="icon-btn play" id="play" type="button" aria-label="Play">
+                            <span id="play-icon" class="glyph"></span>
+                          </button>
+                          <button class="icon-btn" id="next" type="button" aria-label="Next"></button>
+                        </div>
+                        <div class="volume" id="volume">
+                          <div class="vol-track" id="vol-track" role="slider" tabindex="0" aria-label="Volume" aria-valuemin="0" aria-valuemax="100" aria-valuenow="70">
+                            <span class="vol-fill" id="vol-fill"></span>
+                          </div>
+                          <button class="icon-btn vol-btn" id="volume-btn" type="button" aria-label="Mute"></button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="lyrics-panel" id="lyrics-panel" aria-hidden="true">
+                    <div class="lyrics-head">
+                      <span class="lyrics-kicker">Synced lyrics</span>
+                      <span class="lyrics-provider">LRCLIB</span>
+                    </div>
+                    <div class="lyrics-intro" id="lyrics-intro" aria-hidden="true">♩</div>
+                    <div class="lyrics-viewport" id="lyrics-viewport">
+                      <div class="lyrics-lines" id="lyrics-lines"></div>
+                    </div>
+                    <div class="lyrics-empty" id="lyrics-empty" hidden>
+                      <span class="lyrics-empty-title" id="lyrics-empty-title">No lyrics found</span>
+                      <span class="lyrics-empty-sub" id="lyrics-empty-sub">The music keeps going. Full volume.</span>
+                    </div>
+                  </div>
+                </section>
+
+                <section class="page page-shelf" id="page-shelf" aria-label="Shelf">
+                  <div class="shelf-panes" id="shelf-panes">
+                    <div class="shelf-pane pane-files" id="pane-files" aria-label="Dropped files">
+                      <div class="shelf-drop" id="shelf-drop">
+                        <div class="shelf-empty" id="shelf-empty">
+                          <span class="shelf-icon" id="shelf-icon" aria-hidden="true"></span>
+                          <span class="shelf-title">Drop files here</span>
+                          <span class="shelf-sub">They stay exactly where they are. Click to select, drag out to move.</span>
+                        </div>
+                        <div class="shelf-grid" id="shelf-grid" role="listbox" aria-label="Dropped files" aria-multiselectable="true"></div>
+                      </div>
+                      <div class="shelf-foot">
+                        <span id="shelf-count"></span>
+                        <button class="trash-btn" id="shelf-clear" type="button" aria-label="Clear shelf">
+                          <span class="trash-lid" aria-hidden="true"></span>
+                          <span class="trash-can" aria-hidden="true"></span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div class="shelf-pane pane-clips" id="pane-clips" aria-label="Clipboard history">
+                      <div class="clip-head">
+                        <span class="clip-title">Clipboard</span>
+                        <button class="trash-btn" id="clips-clear" type="button" aria-label="Clear clipboard history">
+                          <span class="trash-lid" aria-hidden="true"></span>
+                          <span class="trash-can" aria-hidden="true"></span>
+                        </button>
+                      </div>
+                      <div class="clip-list" id="clip-list"></div>
+                      <div class="clip-empty" id="clip-empty">
+                        <span class="clip-empty-glyph" aria-hidden="true">⌘</span>
+                        <span class="shelf-title">Nothing copied yet</span>
+                        <span class="shelf-sub">Copy anywhere, then click a card to paste it back.</span>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+
+                <section class="page page-timer is-open" id="page-timer" aria-label="Timer">
+                  <div class="timer-card" id="timer-card">
+                    <div class="timer-main">
+                      <span class="timer-kicker">Timer</span>
+                      <span class="timer-time" id="timer-time">05:00</span>
+                      <div class="timer-swap">
+                        <div class="timer-ruler" id="timer-ruler" role="slider" tabindex="0"
+                          aria-label="Timer length" aria-valuemin="1" aria-valuemax="30" aria-valuenow="5">
+                          <div class="timer-scale" aria-hidden="true">
+                            <span>10</span><span>20</span>
+                          </div>
+                          <div class="timer-bars" id="timer-bars" aria-hidden="true"></div>
+                        </div>
+                        <div class="timer-foot">
+                          <div class="timer-stat">
+                            <span class="timer-stat-k">Ends</span>
+                            <span class="timer-stat-v" id="timer-ends">05:00</span>
+                          </div>
+                          <div class="timer-stat is-dim">
+                            <span class="timer-stat-k">Elapsed</span>
+                            <span class="timer-stat-v" id="timer-elapsed">0:00</span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="timer-side">
+                      <button class="timer-play" id="timer-play" type="button" aria-label="Start timer">Start</button>
+                      <button class="timer-reset" id="timer-reset" type="button" aria-label="Reset timer">Reset</button>
+                    </div>
+                  </div>
+                </section>
+
+                <section class="page page-calendar" id="page-calendar" aria-label="Calendar">
+                  <div class="cal-view">
+                    <div class="cal-main">
+                      <div class="cal-header">
+                        <span class="cal-title" id="cal-month-title">November 2026</span>
+                        <div class="cal-nav">
+                          <button class="cal-nav-btn" id="cal-prev" type="button" aria-label="Previous month">‹</button>
+                          <button class="cal-nav-btn is-today-btn" id="cal-today-btn" type="button" aria-label="Today">Today</button>
+                          <button class="cal-nav-btn" id="cal-next" type="button" aria-label="Next month">›</button>
+                        </div>
+                      </div>
+                      <div class="cal-grid" id="cal-grid"></div>
+                    </div>
+                    <div class="cal-side">
+                      <div class="cal-side-head">
+                        <span class="cal-side-kicker" id="cal-side-kicker">Today · Up next</span>
+                        <button class="cal-side-add" id="cal-side-add" type="button" aria-label="Add plan">+</button>
+                      </div>
+                      <form class="cal-side-form" id="cal-side-form" hidden>
+                        <input class="cal-side-title" id="cal-side-title" type="text" placeholder="Add a plan…" maxlength="70" autocomplete="off" />
+                        <div class="cal-side-form-row">
+                          <input class="cal-side-time" id="cal-side-time" type="time" value="09:00" readonly aria-haspopup="dialog" aria-expanded="false" />
+                          <button class="cal-side-save" type="submit">Add</button>
+                        </div>
+                      </form>
+                      <div class="cal-side-events" id="cal-side-events"></div>
+                    </div>
+                  </div>
+
+                  <!-- Apple-style time wheel. It lives inside the page, so the
+                       notch's paint containment never clips it onto the desktop. -->
+                  <div class="cal-time-pop" id="cal-time-pop" hidden>
+                    <div class="cal-time-card" role="dialog" aria-modal="true" aria-label="Pick a time">
+                      <div class="cal-time-head">
+                        <span class="cal-time-kicker">Time</span>
+                        <button class="cal-time-done" id="cal-time-done" type="button" aria-label="Done" title="Done">
+                          <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M5 12.5l4.5 4.5L19 7.5"/>
+                          </svg>
+                        </button>
+                      </div>
+                      <div class="cal-time-wheels">
+                        <div class="cal-wheel" id="cal-hour-wheel" role="listbox" aria-label="Hour"></div>
+                        <span class="cal-time-colon" aria-hidden="true">:</span>
+                        <div class="cal-wheel" id="cal-minute-wheel" role="listbox" aria-label="Minute"></div>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+
+                <section class="page page-hub" id="page-hub" aria-label="Reminders and note">
+                  <div class="hub-todo" aria-label="Reminders">
+                    <div class="todo-view">
+                      <div class="todo-head">
+                        <div class="todo-kicker-wrap">
+                          <span class="todo-kicker">Reminders</span>
+                          <span class="todo-count" id="todo-count">0</span>
+                        </div>
+                        <button class="todo-clear-link" id="todo-clear" type="button" aria-label="Clear completed" title="Clear completed">
+                          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M3 6h18"/>
+                            <path d="M8 6V4a1.5 1.5 0 0 1 1.5-1.5h5A1.5 1.5 0 0 1 16 4v2"/>
+                            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+                            <path d="M9.5 13.5l1.8 1.8 3.5-3.5"/>
+                          </svg>
+                        </button>
+                      </div>
+                      <div class="todo-list" id="todo-list" role="list"></div>
+                      <form class="todo-input-bar" id="todo-form">
+                        <span class="todo-plus" aria-hidden="true">+</span>
+                        <input class="todo-input" id="todo-input" type="text" placeholder="Add a reminder…" maxlength="80" autocomplete="off" />
+                      </form>
+                    </div>
+                  </div>
+
+                  <span class="hub-split" aria-hidden="true"></span>
+
+                  <div class="hub-focus hub-note" id="hub-note" aria-label="Quick note">
+                    <div class="note-card">
+                      <div class="note-head">
+                        <label class="note-kicker" for="note-input">Note</label>
+                        <span class="note-state" id="note-state" aria-label="Saved" title="Saved">
+                          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M2 12.5l4.2 4.2L14 8.5"/>
+                            <path d="M8.5 12.5l4.2 4.2L21.5 7"/>
+                          </svg>
+                        </span>
+                      </div>
+                      <textarea
+                        class="note-input"
+                        id="note-input"
+                        spellcheck="false"
+                        maxlength="4000"
+                        placeholder="Jot something down…"
+                        aria-label="Quick note"
+                      ></textarea>
+                      <div class="note-foot">
+                        <span class="note-count" id="note-count">0 words</span>
+                        <button class="note-clear" id="note-clear" type="button" aria-label="Clear note" title="Clear note">
+                          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M3 6h18"/>
+                            <path d="M8 6V4a1.5 1.5 0 0 1 1.5-1.5h5A1.5 1.5 0 0 1 16 4v2"/>
+                            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+                            <path d="M10 11v6M14 11v6"/>
+                          </svg>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+
+                <section class="page page-money" id="page-money" aria-label="Money">
+                  <div class="money-view">
+                    <div class="money-hero">
+                      <div class="money-hero-inner">
+                        <div class="money-hero-top">
+                          <span class="money-kicker">Total balance</span>
+                          <span class="money-period" id="money-period">This month</span>
+                        </div>
+                        <span class="money-balance" id="money-balance">Rp 0</span>
+                        <div class="money-legend">
+                          <div class="money-legend-row is-in">
+                            <span class="money-mark" aria-hidden="true"></span>
+                            <div class="money-legend-text">
+                              <span class="money-legend-k">Income</span>
+                              <span class="money-legend-v" id="money-income">+ Rp 0</span>
+                            </div>
+                          </div>
+                          <div class="money-legend-row is-out">
+                            <span class="money-mark" aria-hidden="true"></span>
+                            <div class="money-legend-text">
+                              <span class="money-legend-k">Expenses</span>
+                              <span class="money-legend-v" id="money-out">− Rp 0</span>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="money-side">
+                      <div class="money-head">
+                        <span class="money-title">History</span>
+                        <div class="money-filters" role="group" aria-label="Filter entries">
+                          <button class="money-filter is-active" type="button" data-filter="all">All</button>
+                          <button class="money-filter" type="button" data-filter="in">In</button>
+                          <button class="money-filter" type="button" data-filter="out">Out</button>
+                        </div>
+                        <button class="money-add" id="money-add" type="button" aria-label="Add entry">
+                          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+                        </button>
+                      </div>
+
+                      <form class="money-form" id="money-form" hidden>
+                        <div class="money-types" role="group" aria-label="Entry type">
+                          <button class="money-type is-in is-active" type="button" data-type="in">Income</button>
+                          <button class="money-type is-out" type="button" data-type="out">Expense</button>
+                        </div>
+                        <input class="money-amount" id="money-amount" type="text" inputmode="numeric" placeholder="0" autocomplete="off" aria-label="Amount" />
+                        <input class="money-note" id="money-note" type="text" maxlength="36" placeholder="Note" autocomplete="off" aria-label="Note" />
+                        <button class="money-save" type="submit">Add</button>
+                      </form>
+
+                      <div class="money-list" id="money-list" role="list"></div>
+                    </div>
+                  </div>
+                </section>
+                <section class="page page-translate" id="page-translate" aria-label="Translate">
+                  <div class="tr-view">
+                    <div class="ai-tr-langs">
+                      <div class="ai-tr-pill" id="ai-tr-src-pill">
+                        <button class="ai-tr-chev" id="ai-tr-src-prev" type="button" aria-label="Previous language">‹</button>
+                        <span class="ai-tr-pill-label" id="ai-tr-src-label">Detect language</span>
+                        <button class="ai-tr-chev" id="ai-tr-src-next" type="button" aria-label="Next language">›</button>
+                      </div>
+                      <button class="ai-tr-swap" id="ai-tr-swap" type="button" aria-label="Swap languages">
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                          <path d="M4 7h13M4 7l3-3M4 7l3 3M20 17H7M20 17l-3-3M20 17l-3 3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                        </svg>
+                      </button>
+                      <div class="ai-tr-pill" id="ai-tr-tgt-pill">
+                        <button class="ai-tr-chev" id="ai-tr-tgt-prev" type="button" aria-label="Previous target language">‹</button>
+                        <span class="ai-tr-pill-label" id="ai-tr-tgt-label">Indonesian</span>
+                        <button class="ai-tr-chev" id="ai-tr-tgt-next" type="button" aria-label="Next target language">›</button>
+                      </div>
+                    </div>
+
+                    <div class="ai-tr-panes">
+                      <section class="ai-tr-pane">
+                        <textarea
+                          id="ai-tr-src-text"
+                          maxlength="800"
+                          spellcheck="false"
+                          autocomplete="off"
+                          placeholder="Type or paste text..."
+                        ></textarea>
+                        <span class="ai-tr-count" id="ai-tr-src-count">0/800</span>
+                      </section>
+                      <section class="ai-tr-pane is-out" id="ai-tr-out-pane">
+                        <div class="ai-tr-out" id="ai-tr-out-text" aria-live="polite" data-placeholder="Translation"></div>
+                        <button class="ai-tr-copy" id="ai-tr-copy" type="button" aria-label="Copy translation" title="Copy" hidden>
+                          <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <rect x="9" y="9" width="11.5" height="11.5" rx="2.4"/>
+                            <path d="M6.5 15H5.2A2.2 2.2 0 0 1 3 12.8V5.2A2.2 2.2 0 0 1 5.2 3h7.6A2.2 2.2 0 0 1 15 5.2v1.3"/>
+                          </svg>
+                        </button>
+                      </section>
+                    </div>
+                  </div>
+
+                  <!-- Dropdown sits as a direct child of page-translate so it
+                       is clipped by the page boundary and never escapes the notch -->
+                  <div class="ai-tr-dropdown" id="ai-tr-dropdown" hidden>
+                    <div class="ai-tr-dropdown-header">
+                      <span class="ai-tr-dropdown-title" id="ai-tr-dropdown-title">Source</span>
+                      <span class="ai-tr-dropdown-field">
+                        <svg class="ai-tr-dropdown-glass" viewBox="0 0 16 16" aria-hidden="true">
+                          <circle cx="7" cy="7" r="4.4" fill="none" stroke="currentColor" stroke-width="1.5" />
+                          <path d="M10.4 10.4 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                        </svg>
+                        <input type="text" class="ai-tr-dropdown-search" id="ai-tr-dropdown-search" placeholder="Search language…" autocomplete="off" spellcheck="false" />
+                      </span>
+                      <button class="ai-tr-dropdown-close" id="ai-tr-dropdown-close" type="button" aria-label="Close language list">
+                        <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3.4 3.4 8.6 8.6M8.6 3.4 3.4 8.6" /></svg>
+                      </button>
+                    </div>
+                    <div class="ai-tr-dropdown-list" id="ai-tr-dropdown-list" role="listbox" aria-label="Languages"></div>
+                  </div>
+                </section>
+
+             </div>
+            </div>
+
+            <div class="pagebar" id="pagebar">
+              <div class="dock" id="dock">
+                <button class="tab-dot is-active" type="button" data-page="0" aria-label="Now playing"></button>
+                <button class="tab-dot" type="button" data-page="1" aria-label="Shelf"></button>
+                <button class="tab-dot" type="button" data-page="2" aria-label="Timer"></button>
+                <button class="tab-dot" type="button" data-page="3" aria-label="Calendar"></button>
+                <button class="tab-dot" type="button" data-page="4" aria-label="Reminders and note"></button>
+                <button class="tab-dot" type="button" data-page="5" aria-label="Money"></button>
+                <button class="tab-dot dock-gear" id="dock-gear" type="button" aria-label="Settings"></button>
+              </div>
+            </div>
+
+          </div>
+
+          <div class="peek" id="peek" aria-hidden="true">
+            <div class="peek-note" id="peek-note" hidden>
+              <div class="note-badge" id="note-badge" aria-hidden="true">
+                <span class="note-glyph" id="note-glyph"></span>
+              </div>
+              <div class="note-copy">
+                <span class="note-title" id="note-title">Low battery</span>
+                <span class="note-sub" id="note-sub">20% left</span>
+              </div>
+              <button class="note-action-btn" id="note-action-btn" type="button" hidden>Join</button>
+              <span class="note-pct" id="note-pct"></span>
+              <div class="note-list" id="note-list" aria-hidden="true"></div>
+            </div>
+            <div class="peek-agent" id="peek-agent">
+              <span class="peek-step" id="peek-step" hidden></span>
+              <div class="peek-mainline" id="peek-mainline">
+                <span class="peek-logo" id="peek-logo" aria-hidden="true"></span>
+                <span class="peek-action" id="peek-action"></span>
+              </div>
+              <span class="peek-hint" id="peek-hint"></span>
+              <div class="peek-actions" id="peek-actions" hidden>
+                <button class="agent-btn" id="agent-dismiss" type="button">Dismiss</button>
+              </div>
+              <!-- An agent's card, as Isle draws it: `agentAsks` (bot with an ! badge, the tool
+                   in a well, Deny/Always/Allow) and `agentDone` (bot with a check, its last
+                   words, Open folder/OK). The pills are built with the card: which ones it
+                   offers depends on the event. -->
+              <div class="agent-ask" id="agent-ask" hidden>
+                <span class="agent-ask-lead">
+                  <canvas class="agent-ask-face" id="agent-ask-face" aria-hidden="true"></canvas>
+                  <span class="agent-ask-mark" id="agent-ask-mark" aria-hidden="true">!</span>
+                </span>
+                <div class="agent-ask-copy">
+                  <span class="agent-ask-title" id="agent-ask-title"></span>
+                  <span class="agent-ask-sub" id="agent-ask-sub"></span>
+                  <code class="agent-ask-code" id="agent-ask-code"></code>
+                  <div class="agent-ask-actions" id="agent-ask-actions"></div>
+                  <!-- The answer stands where the pills were for a moment (peek.js
+                       `_answer`): a check or a cross, then "Allowed" or "Denied". -->
+                  <span class="agent-ask-answered" id="agent-ask-answered" hidden>
+                    <span class="agent-ask-answered-mark" id="agent-ask-answered-mark" aria-hidden="true"></span>
+                    <span class="agent-ask-answered-text" id="agent-ask-answered-text"></span>
+                  </span>
+                </div>
+              </div>
+            </div>
+            <div class="peek-silent" id="peek-silent" hidden>
+              <span class="silent-badge" id="silent-badge" aria-hidden="true">
+                <span class="silent-icon" id="silent-icon"></span>
+              </span>
+              <span class="silent-label" id="silent-label">Silent</span>
+            </div>
+            <div class="peek-volume" id="peek-volume" hidden aria-hidden="true">
+              <span class="volume-hud-icon" id="volume-hud-icon"></span>
+              <span class="volume-hud-track" aria-hidden="true">
+                <span class="volume-hud-fill" id="volume-hud-fill"></span>
+              </span>
+            </div>
+            <div class="peek-charge" id="peek-charge" hidden>
+              <span class="charge-cell" id="charge-ring" aria-hidden="true"></span>
+              <div class="charge-copy">
+                <span class="charge-title" id="charge-title">Charging</span>
+                <span class="charge-sub" id="charge-sub">Charger connected</span>
+              </div>
+              <span class="charge-pct" id="charge-pct">70%</span>
+            </div>
+            <div class="peek-device" id="peek-device" hidden>
+              <span class="device-ring" id="device-ring" aria-hidden="true"></span>
+              <div class="device-copy">
+                <span class="device-title" id="device-name">Bluetooth audio</span>
+                <span class="device-sub" id="device-sub">Connected</span>
+              </div>
+              <span class="device-amount" id="device-pct">70%</span>
+            </div>
+          </div>
+
+          <!-- The OCR instruction lives in the shell itself, not on the frozen
+               screen: the notch is the one thing that never moves or closes
+               while a selection is being made, so the text can be read for the
+               whole session and can never end up hidden behind the bar. -->
+          <div class="ocr-hint" id="ocr-hint" aria-hidden="true">
+            <svg
+              class="ocr-hint-icon"
+              viewBox="0 0 24 24"
+              width="16"
+              height="16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+              focusable="false"
+            >
+              <path d="M8.3 2.7H5.9A3.2 3.2 0 0 0 2.7 5.9v2.4"></path>
+              <path d="M15.7 2.7h2.4a3.2 3.2 0 0 1 3.2 3.2v2.4"></path>
+              <path d="M21.3 15.7v2.4a3.2 3.2 0 0 1-3.2 3.2h-2.4"></path>
+              <path d="M8.3 21.3H5.9a3.2 3.2 0 0 1-3.2-3.2v-2.4"></path>
+              <path d="M6.5 16.1 8.8 10.5l2.3 5.6"></path>
+              <path d="M7.35 14.2h2.9"></path>
+              <circle cx="16.2" cy="14.5" r="2"></circle>
+              <path d="M18.2 12.5v3.6"></path>
+            </svg>
+            <span id="ocr-hint-label">Select any text or image · Esc to cancel</span>
+          </div>
+
+          <div class="ai-surface" id="ai-surface" aria-hidden="true">
+            <div class="ai-bar" id="ai-bar">
+              <!-- The assistant's character (src/bot.ts). It listens, blinks, looks about,
+                   and changes face with what it is doing — thinking, reading its answer, done. -->
+              <canvas class="ai-bot" id="ai-bot" aria-hidden="true"></canvas>
+              <input class="ai-input" id="ai-input" type="text" placeholder="Ask Piko anything..." autocomplete="off" spellcheck="false" />
+              <button class="ai-calc-hint" id="ai-calc-hint" type="button" aria-label="Copy result" hidden></button>
+              <button class="ai-submit-btn ai-agent-toggle" id="ai-agent" type="button" aria-label="Desktop agent" aria-pressed="false">
+                <svg viewBox="0 0 24 24" class="ai-search-icon" aria-hidden="true">
+                  <rect x="3" y="4" width="18" height="13" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.7"/>
+                  <path d="M8 21h8M12 17v4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+                  <circle cx="12" cy="10.5" r="2.1" fill="none" stroke="currentColor" stroke-width="1.7"/>
+                </svg>
+              </button>
+              <button class="ai-submit-btn" id="ai-attach" type="button" aria-label="Attach a file">
+                <svg viewBox="0 0 24 24" class="ai-search-icon" aria-hidden="true">
+                  <path d="M20 11.5 11.9 19.6a4.6 4.6 0 0 1-6.5-6.5l8.6-8.6a3.1 3.1 0 0 1 4.4 4.4l-8.5 8.5a1.6 1.6 0 0 1-2.2-2.2l7.7-7.7" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </button>
+              <button class="ai-submit-btn" id="ai-history-quick" type="button" aria-label="Chat history">
+                <svg viewBox="0 0 24 24" class="ai-search-icon" aria-hidden="true">
+                  <path d="M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.95 8.95 0 0 0 13 21a9 9 0 0 0 0-18m-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8z" fill="currentColor"/>
+                </svg>
+              </button>
+              <button class="ai-submit-btn" id="ai-submit" type="button" aria-label="Send to Piko">
+                <svg viewBox="0 0 24 24" class="ai-search-icon" aria-hidden="true">
+                  <path d="M12 19.5V5M12 5l-5.4 5.4M12 5l5.4 5.4" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </button>
+            </div>
+            <div class="ai-attach-row ai-bar-attach-row" id="ai-bar-attach-row" hidden></div>
+            <div class="ai-card" id="ai-card" hidden>
+              <div class="ai-card-header">
+                <div class="ai-input-inline-wrap" id="ai-input-inline-wrap">
+                  <canvas class="ai-bot ai-bot-small" id="ai-bot-small" aria-hidden="true"></canvas>
+                  <input class="ai-input-inline" id="ai-input-inline" type="text" placeholder="Ask a follow up..." autocomplete="off" spellcheck="false" />
+                </div>
+              </div>
+              <div class="ai-agent-live" id="ai-agent-live" hidden>
+                <div class="ai-agent-live-head">
+                  <span class="ai-agent-live-pulse" aria-hidden="true"></span>
+                  <span class="ai-agent-live-app" id="ai-agent-live-app">Desktop</span>
+                  <span class="ai-agent-live-step" id="ai-agent-live-step"></span>
+                  <button class="ai-agent-live-stop" id="ai-agent-live-stop" type="button">Stop</button>
+                </div>
+                <div class="ai-agent-live-map" id="ai-agent-live-map" aria-hidden="true">
+                  <span class="ai-agent-live-window" id="ai-agent-live-window"></span>
+                  <span class="ai-agent-live-ripple" id="ai-agent-live-ripple"></span>
+                  <span class="ai-agent-live-cursor" id="ai-agent-live-cursor"></span>
+                </div>
+                <div class="ai-agent-live-log" id="ai-agent-live-log"></div>
+              </div>
+              <div class="ai-attach-row" id="ai-attach-row" hidden></div>
+              <div class="ai-card-body" id="ai-card-body">
+                <div class="ai-messages" id="ai-messages"></div>
+                <div class="ai-history" id="ai-history" hidden></div>
+                <div class="ai-token-panel" id="ai-token-panel" hidden></div>
+                <div class="ai-slash-panel" id="ai-slash-panel" hidden></div>
+              </div>
+              <button class="ai-scroll-bottom" id="ai-scroll-bottom" type="button" aria-label="Scroll to bottom" hidden>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 5v14M19 12l-7 7-7-7"/>
+                </svg>
+              </button>
+              <div class="ai-card-footer">
+                <div class="ai-footer-left">
+                  <span class="ai-footer-model" id="ai-footer-model">Gemini · Enter to ask a follow up</span>
+                </div>
+                <div class="ai-actions">
+                  <button class="ai-agent-pill" id="ai-agent-card" type="button" aria-pressed="false">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 21h8M12 17v4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="10.5" r="2.1" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
+                    <span>Agent</span>
+                  </button>
+                  <button class="ai-agent-stop" id="ai-agent-stop" type="button" hidden>Stop</button>
+                  <button class="ai-action-btn ai-token-btn" id="ai-token-btn" type="button" aria-label="Token usage">
+                    <svg class="ai-token-ring" id="ai-token-ring-svg" viewBox="0 0 20 20" aria-hidden="true">
+                      <circle class="ai-token-ring-track" cx="10" cy="10" r="8"/>
+                      <circle class="ai-token-ring-fill" id="ai-token-ring-fill" cx="10" cy="10" r="8" transform="rotate(-90 10 10)"/>
+                    </svg>
+                    <span class="ai-token-label" id="ai-token-label">—</span>
+                  </button>
+                  <button class="ai-action-btn" id="ai-attach-btn" type="button" aria-label="Attach a file">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11.5 12 20a5 5 0 0 1-7-7l8-8a3.4 3.4 0 0 1 4.8 4.8l-8 8a1.9 1.9 0 0 1-2.7-2.7l7.2-7.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </button>
+                  <button class="ai-action-btn" id="ai-copy-btn" type="button" aria-label="Copy the answer">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11.5" height="11.5" rx="2.4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M6.5 15H5.2A2.2 2.2 0 0 1 3 12.8V5.2A2.2 2.2 0 0 1 5.2 3h7.6A2.2 2.2 0 0 1 15 5.2v1.3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+                  </button>
+                  <button class="ai-action-btn" id="ai-history-btn" type="button" aria-label="History">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.2 12a8.8 8.8 0 1 0 2.7-6.4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M3 4.4v4.4h4.4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 7.8V12l3.2 2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </button>
+                  <button class="ai-action-btn" id="ai-new-btn" type="button" aria-label="New chat">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+
+          </div>
+
+        </div>
+      </div>
+    </div>
+    <input
+      type="file"
+      id="ai-file-input"
+      hidden
+      multiple
+    />
+    <script type="module" src="/src/notch/main.ts"></script>
+  </body>
+</html>
