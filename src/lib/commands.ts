@@ -4,7 +4,7 @@
 // Nothing here is advertised unless it works.
 import type { GlyphName } from "./icons";
 
-export type SlashGroup = "Ask" | "Web" | "Text" | "Numbers" | "Dev" | "Colour" | "Time" | "Piko";
+type SlashGroup = "Ask" | "Web" | "Text" | "Numbers" | "Dev" | "Colour" | "Time" | "Piko";
 
 export interface SlashCommand {
   cmd: string;
@@ -161,11 +161,10 @@ const CATALOGUE: SlashCommand[] = [
 
 export const SLASH_COMMANDS: SlashCommand[] = CATALOGUE;
 
-export const SLASH_BY_CMD = new Map(CATALOGUE.map((entry) => [entry.cmd, entry]));
+const SLASH_BY_CMD = new Map(CATALOGUE.map((entry) => [entry.cmd, entry]));
 
 export const SLASH_GROUPS: SlashGroup[] = ["Piko", "Ask", "Web", "Text", "Numbers", "Dev", "Colour", "Time"];
 
-/** `/sort -n text` as its command and its argument. */
 export function parseSlash(text: string): { entry: SlashCommand; arg: string } | null {
   const match = /^\/([a-z][a-z0-9-]*)(?:\s+([\s\S]*))?$/i.exec(text.trim());
   if (!match) return null;

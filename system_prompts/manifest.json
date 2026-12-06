@@ -7,23 +7,11 @@
     "file": "models/piko.md",
     "description": "The one system prompt Piko sends with every request. Full, unabridged."
   },
-  "archive": "archive/piko.md",
-  "skillLibrary": {
-    "root": "piko/skills",
-    "index": "piko/skills-index.md",
-    "count": 193
-  },
   "context": [
     "context/env.md",
     "context/language-known.md",
     "context/language-unknown.md",
     "context/model-identity.md",
-    "context/web-tool.md",
-    "context/translate.md"
-  ],
-  "skills": [
-    "skills/context7.md",
-    "skills/ponytails.md",
-    "skills/graphify.md"
+    "context/web-tool.md"
   ]
 }

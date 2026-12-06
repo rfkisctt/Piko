@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
-import { GlassProvider, GlassSurface } from "nico-glass-kit";
+import { GlassProvider, GlassSurface, type GlassOptics } from "nico-glass-kit";
 import "nico-glass-kit/style.css";
 import "./glass.css";
 import { createDesktopLens } from "./desktopLens";
@@ -21,7 +21,6 @@ interface GlassTargetSpec {
 }
 
 const TARGET_SPECS: GlassTargetSpec[] = [
-  // Header quick actions & bottom dock (main #surface shell is refracted by WebGL .piko-glass-frame)
   { selector: "#pillbar", cornerRadius: 999 },
   { selector: "#dock", cornerRadius: 999 },
   // Timer Start / Reset
@@ -53,8 +52,6 @@ const TARGET_SPECS: GlassTargetSpec[] = [
   { selector: "#ai-tr-dropdown", cornerRadius: 14 },
 ];
 
-/* Liquid glass belongs to the expanded surfaces only. The collapsed idle bar,
-   the Ask Piko bar and the small HUD toasts stay solid black. */
 function isNotchVisiblyExpanded(notch: HTMLElement): boolean {
   if (notch.classList.contains("is-collapsing")) return true;
   const mode = notch.getAttribute("data-mode");
@@ -114,14 +111,8 @@ function clearHosts(): void {
 
 let modeObserver: MutationObserver | null = null;
 
-/* The page cannot sample the desktop behind its transparent window, so the
-   native side captures the notch rectangle and the shared lens paints it under
-   the glass kit. The kit then refracts the same pixels the rest of the UI
-   refracts, which is why the notch bends instead of merely showing through. */
 const notchLens = createDesktopLens({
   surface: () => document.getElementById("surface"),
-  // The notch is a strip at the top: cap the readback and keep it centred, so
-  // opening the panel never captures a full screen of pixels.
   zone: () => {
     const w = Math.min(window.innerWidth, 720);
     const h = Math.min(window.innerHeight, 520);
@@ -165,9 +156,6 @@ function startBackdropTracking(): void {
       const nextMode = notch.getAttribute("data-mode");
       const nextPage = notch.getAttribute("data-page");
       const nextCollapsing = notch.classList.contains("is-collapsing");
-      // `ai-expanded` is a class, not a mode: the Ask Piko card opens without
-      // changing `data-mode`, so expansion has to be tracked on its own or the
-      // glass only arrives on the next unrelated mode change.
       const nextExpanded = isNotchVisiblyExpanded(notch);
       if (
         nextMode === prevMode &&
@@ -204,6 +192,7 @@ type Listener = () => void;
 const listeners = new Set<Listener>();
 let glassEnabled = false;
 let currentSlots: GlassSlot[] = [];
+let currentOptics: Partial<GlassOptics> = NICO_GLASS_OPTICS;
 
 function notify(): void {
   listeners.forEach((fn) => fn());
@@ -231,7 +220,7 @@ function NotchGlassApp() {
             className={
               slot.isShell ? "piko-glass-surface piko-glass-surface--shell" : "piko-glass-surface"
             }
-            optics={NICO_GLASS_OPTICS}
+            optics={currentOptics}
             highlightIntensity={1}
             elasticity={0}
             cornerRadius={slot.cornerRadius}
@@ -268,8 +257,13 @@ function ensureRoot(): void {
   root.render(<NotchGlassApp />);
 }
 
-export function syncNotchGlass(enabled: boolean): void {
-  if (enabled === glassEnabled) return;
+export function syncNotchGlass(enabled: boolean, optics: Partial<GlassOptics>): void {
+  const opticsChanged = JSON.stringify(optics) !== JSON.stringify(currentOptics);
+  currentOptics = optics;
+  if (enabled === glassEnabled) {
+    if (enabled && opticsChanged) notify();
+    return;
+  }
   glassEnabled = enabled;
   if (enabled) {
     ensureRoot();

@@ -1,6 +1,3 @@
-/* Full-screen OCR overlay: the frozen screen, a dim mask, and a cut-out
-   selection. Everything is pointer-driven, so the page stays flat and fast. */
-
 @font-face {
   font-family: "SF Pro";
   src: url("/fonts/SF-Pro.woff2") format("woff2");
@@ -41,8 +38,6 @@ body {
   background: transparent !important;
   border: none !important;
   outline: none !important;
-  /* Opening and closing are both pure light: the overlay fades and defocuses
-     in place. No scale, no translate, so nothing ever reads as a zoom. */
   transition: opacity 200ms cubic-bezier(0.4, 0, 1, 1);
 }
 
@@ -62,14 +57,6 @@ body {
   outline: none !important;
 }
 
-/* Ambient glow around the screen edges, in the notch's own blue wash
-   (--ai-a / --ai-b) so the overlay reads as Piko instead of a Lens clone.
-
-   In and out is one gesture and it is *only* light: the glow widens and
-   defocuses as it fades. There is deliberately no scale, no translate and no
-   filter on the layer itself — blurring a full-bleed element pulls its edges
-   inward, which reads as the whole screen zooming while the overlay opens.
-   Animating the shadow's own blur/spread keeps every edge where it belongs. */
 @property --aura-blur {
   syntax: "<length>";
   inherits: true;
@@ -90,9 +77,6 @@ body {
   --aura-blur: 96px;
   --aura-spread: 30px;
   opacity: 1;
-  /* Flat defocus only: the glow gets softer, it never grows, shrinks or
-     slides. Animating the spread was what made opening and closing read as a
-     zoom of the whole screen. */
   transition:
     --aura-blur 520ms cubic-bezier(0.22, 0.61, 0.36, 1),
     opacity 480ms cubic-bezier(0.22, 0.61, 0.36, 1);
@@ -109,7 +93,6 @@ body {
   animation: auraPulse 4s ease-in-out infinite alternate;
 }
 
-/* Hiding only defocuses and fades; the spread stays put so nothing moves. */
 .screen-aura.is-hidden {
   --aura-blur: 190px;
   opacity: 0;
@@ -124,9 +107,6 @@ body {
   100% { opacity: 1; }
 }
 
-/* The selection is the corner brackets plus the aura, from the first pixel of
-   the drag. There is no outline and no separate "dragging" look: the box is
-   already the final one, so nothing has to hand over when the mouse lets go. */
 .sel {
   position: absolute;
   border-radius: 14px;
@@ -134,15 +114,9 @@ body {
   background: transparent;
   pointer-events: none;
   z-index: 10;
-  /* Only the dim mask lives here. The glow is on `.sel-aura`, so the 9999px
-     mask never repaints while the aura breathes. */
   box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.52);
 }
 
-/* Four heavy corner brackets, masked out of a rounded border so each one
-   follows the curve instead of sitting on it as a square bracket. Pure white
-   and a touch heavier than a hairline, so they hold the corners against any
-   wallpaper. */
 .sel::after {
   content: "";
   position: absolute;
@@ -168,8 +142,6 @@ body {
   mask-position: 0 0, 100% 0, 0 100%, 100% 100%;
 }
 
-/* A read in flight only speeds the aura up. The corners are already white, so
-   there is nothing to hand over when the mouse lets go. */
 .sel.is-reading .sel-aura {
   animation-duration: 2.4s;
 }
@@ -182,10 +154,6 @@ body {
   animation-duration: 3.1s;
 }
 
-/* The aura. Two layers of light with their own offsets and their own slow
-   drift, so the glow leans and swells instead of sitting still as one flat
-   halo. Both animate only `transform` and `opacity` (compositor-only), which
-   keeps a full-screen selection cheap to hold. */
 .sel-aura,
 .sel-aura::before,
 .sel-aura::after {
@@ -207,11 +175,6 @@ body {
   initial-value: 6px;
 }
 
-/* The aura is two blues taking turns: a light one (`#8ce0ff`) that swells from
-   the edge, and a deep one (`#0b46c8`) that swells underneath it. Their phases
-   are offset, so the colour keeps travelling between sky and navy while the
-   light breathes — and because nothing is ever translated, no hard shadow edge
-   can drift away from the box. */
 .sel-aura {
   --glow-b: 40px;
   --glow-s: 4px;

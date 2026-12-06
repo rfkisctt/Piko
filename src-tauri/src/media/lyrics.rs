@@ -1046,13 +1046,6 @@ fn strip_word_stamps(input: &str) -> String {
     out
 }
 
-#[derive(Deserialize)]
-#[allow(dead_code)]
-struct LrclibResponse {
-    #[serde(rename = "syncedLyrics")]
-    synced: Option<String>,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

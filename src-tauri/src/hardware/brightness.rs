@@ -1,11 +1,3 @@
-// Display brightness for the panel the intensity keys drive.
-//
-// Windows has no change notification for brightness, and the keys themselves
-// are handled by the shell rather than the app, so the notch polls this value
-// the way it polls the audio endpoint. WmiMonitorBrightness is what the Windows
-// brightness slider reads: it exists on laptops and handhelds, and is absent on
-// a desktop whose monitor is driven over DDC, hence `supported`.
-
 use serde::Serialize;
 use windows::core::{w, BSTR, PCWSTR};
 use windows::Win32::System::Com::{
@@ -19,8 +11,6 @@ use windows::Win32::System::Wmi::{
     WBEM_INFINITE,
 };
 
-// RPC_C_AUTHN_WINNT / RPC_C_AUTHZ_NONE are ABI constants; the Rpc module that
-// exports them is not part of this crate's feature set.
 const RPC_C_AUTHN_WINNT: u32 = 10;
 const RPC_C_AUTHZ_NONE: u32 = 0;
 
@@ -40,11 +30,6 @@ impl Default for BrightnessInfo {
     }
 }
 
-/// The WMI proxy needs its own impersonation rights. WebView2 installs a
-/// process security policy long before the notch polls, so `CoInitializeSecurity`
-/// arrives too late (RPC_E_TOO_LATE) and the connection inherits a policy that
-/// answers Access Denied. A blanket per proxy is the part that can still be set:
-/// without it the whole query failed and the HUD stayed dark.
 fn blanket(services: &IWbemServices) {
     unsafe {
         let _ = CoSetProxyBlanket(
@@ -60,15 +45,9 @@ fn blanket(services: &IWbemServices) {
     }
 }
 
-/// Current brightness as a 0..=1 fraction, or `None` when the machine exposes
-/// no adjustable panel. Every COM step is best-effort: a failure is simply "not
-/// supported", never an error the notch has to explain.
 fn read_level() -> Option<f64> {
     unsafe {
-        // Repeated calls per poll are cheap; COM tolerates RPC_E_CHANGED_MODE.
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        // WMI refuses the connection without a process security policy. Late
-        // is fine: something else already set one, and that one will do.
         let _ = CoInitializeSecurity(
             None,
             -1,
@@ -137,14 +116,8 @@ pub fn state() -> BrightnessInfo {
 #[cfg(test)]
 mod tests {
     use super::state;
-
-    /* Not an assertion about this machine's hardware: it proves the COM query
-    runs and either reports a fraction or says the panel is not adjustable. */
     #[test]
     fn level_is_a_fraction_when_supported() {
-        // The app's UI thread is an STA (WebView2) and the audio endpoint is
-        // already open by the time the notch polls brightness, so both are
-        // reproduced here before the first read.
         unsafe {
             let _ = windows::Win32::System::Com::CoInitializeEx(
                 None,

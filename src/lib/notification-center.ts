@@ -1,4 +1,4 @@
-export type NotificationItem = { id: string };
+type NotificationItem = { id: string };
 
 export class NotificationCenter<T extends NotificationItem> {
   private readonly capacity: number;

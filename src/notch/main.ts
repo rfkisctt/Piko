@@ -5,7 +5,20 @@ import { gsap } from "gsap";
 import { MotionPathPlugin } from "gsap/MotionPathPlugin";
 import { icon, type GlyphName } from "../lib/icons";
 import { localAnswer } from "../lib/calc";
-import { normalizeProviderId, providerLabel, AI_FALLBACK_MODELS } from "../lib/ai-providers";
+import {
+  normalizeProviderId,
+  providerLabel,
+  AI_FALLBACK_MODELS,
+  defaultModelFor,
+  isFreeModel,
+} from "../lib/ai-providers";
+import {
+  AI_RETRY_BUDGET_MS,
+  aiBackoffDelay,
+  isExhaustedAiError,
+  isFatalAiError,
+  isTransientAiError,
+} from "../lib/ai-retry";
 import { LANGS, detectLanguage, labelOf } from "../lib/lang";
 import { loadHolidays, type Holiday } from "../lib/holidays";
 import { PREFS_DEFAULTS, onPrefsChange, readPrefs, writePrefs, type Prefs } from "../lib/prefs";
@@ -14,10 +27,16 @@ import { SLASH_COMMANDS, SLASH_GROUPS, parseSlash, type SlashCommand } from "../
 import { runLocalTool } from "../lib/toolkit";
 import { createFace, mountPixelBlocks, startPixelAnimation, stopPixelBlocks } from "../lib/pixels";
 import { mountBot, paletteFor, type BotForm, type BotView } from "./bot";
+import { bindWeather, closeWeatherSearch, refreshWeather } from "./weather";
+import { bindPrayer, refreshPrayer } from "./prayer";
+import { bindGithub, refreshGithub } from "./github";
+import { bindSocial, refreshSocial } from "./social";
+import { bindSysmon, startSysmonPolling, stopSysmonPolling } from "./sysmon";
 import { paintSoonish, soonishDots, type SoonishKind } from "../lib/soonish";
 import { NotificationCenter } from "../lib/notification-center";
 import { resolveTranslateShortcut } from "../lib/translate-shortcut";
 import { hotkeyMatches } from "../lib/hotkeys";
+import { NICO_GLASS_OPTICS } from "../lib/glassOptics";
 import {
   AgentLoopGuard,
   actionSignature,
@@ -35,6 +54,7 @@ import { highlightCode } from "../lib/highlighter";
 import { refreshNotchGlass, syncNotchGlass } from "../lib/notchGlass";
 import type {
   AgentActivity,
+  AgentApproval,
   AgentSession,
   AgentStatus,
   AppSnapshot,
@@ -48,10 +68,10 @@ import type {
   ShelfItem,
 } from "../lib/types";
 import "./styles.css";
+import "./notch-size.css";
+import "./prayer.css";
 
 gsap.registerPlugin(MotionPathPlugin);
-
-// ---------- helpers ----------
 
 function el<T extends Element>(id: string): T {
   const node = document.getElementById(id);
@@ -62,16 +82,15 @@ function el<T extends Element>(id: string): T {
 const isTauri = "__TAURI_INTERNALS__" in window;
 const params = new URLSearchParams(window.location.search);
 const DEMO = params.has("demo");
-// Five tabs: Now Playing, File Shelf, Timer, Calendar, and one shared
-// Reminders + Focus page (reminders on the left, the focus clock on the right).
-const PAGE_NAMES = ["Now", "Shelf", "Timer", "Calendar", "Reminders", "Money", "Translate"] as const;
-const PAGE_KEYS = ["now", "shelf", "timer", "calendar", "reminders", "money", "translate"] as const;
-const TAB_GLYPHS = ["music", "shelf", "timer", "calendar", "todo", "wallet", "translate"] as const;
+const PAGE_NAMES = ["Now", "Shelf", "Timer", "Calendar", "Reminders", "Money", "Weather", "GitHub", "Social", "System Monitor", "Prayer", "Translate"] as const;
+const PAGE_KEYS = ["now", "shelf", "timer", "calendar", "reminders", "money", "weather", "github", "social", "sysmon", "prayer", "translate"] as const;
+const TAB_GLYPHS = ["music", "shelf", "timer", "calendar", "todo", "wallet", "weather", "github", "social", "sysmon", "prayer", "translate"] as const;
 
-// Appended after the original five so every existing `setPage(1)` keeps its
-// meaning: the new tabs are new indices, not a renumbering of the old ones.
-const TRANSLATE_PAGE = 6;
-/** Last normal tab used before translate; the shell returns here on exit. */
+const TRANSLATE_PAGE = 11;
+const WEATHER_PAGE = 6;
+const PRAYER_PAGE = 10;
+const GITHUB_PAGE = 7;
+const SOCIAL_PAGE = 8;
 let translateReturnPage: number | null = null;
 const NOTCH_IDLE: readonly [number, number] = [220, 40];
 const NOTCH_OPEN: readonly [number, number] = [560, 206];
@@ -93,8 +112,6 @@ const EMPTY_MEDIA: MediaInfo = {
   canNext: false,
   canPrev: false,
 };
-
-// ---------- elements ----------
 
 const body = document.body;
 const notch = el<HTMLDivElement>("notch");
@@ -174,6 +191,16 @@ const peekAction = el<HTMLSpanElement>("peek-action");
 const peekActions = el<HTMLDivElement>("peek-actions");
 const peekHint = el<HTMLSpanElement>("peek-hint");
 const agentDismiss = el<HTMLButtonElement>("agent-dismiss");
+const agentAsk = el<HTMLDivElement>("agent-ask");
+const agentAskFace = el<HTMLCanvasElement>("agent-ask-face");
+const agentAskMark = el<HTMLSpanElement>("agent-ask-mark");
+const agentAskTitle = el<HTMLSpanElement>("agent-ask-title");
+const agentAskSub = el<HTMLSpanElement>("agent-ask-sub");
+const agentAskCode = el<HTMLElement>("agent-ask-code");
+const agentAskActions = el<HTMLDivElement>("agent-ask-actions");
+const agentAskAnswered = el<HTMLSpanElement>("agent-ask-answered");
+const agentAskAnsweredMark = el<HTMLSpanElement>("agent-ask-answered-mark");
+const agentAskAnsweredText = el<HTMLSpanElement>("agent-ask-answered-text");
 const peekVolume = el<HTMLDivElement>("peek-volume");
 const volumeHudIcon = el<HTMLSpanElement>("volume-hud-icon");
 const volumeHudFill = el<HTMLSpanElement>("volume-hud-fill");
@@ -250,8 +277,6 @@ const idleDialHand = el<SVGPathElement>("idle-dial-hand");
 const ocrHint = el<HTMLDivElement>("ocr-hint");
 const ocrHintLabel = el<HTMLSpanElement>("ocr-hint-label");
 
-// ---------- state ----------
-
 type Mode =
   | "idle"
   | "open"
@@ -266,9 +291,6 @@ type Mode =
 
 let mode: Mode = "idle";
 let page = 0;
-// Every user-driven page move is remembered, so "back" (Alt+←, the mouse back
-// button, or Backspace outside a field) returns to the page that was actually
-// open before this one instead of an empty shell or a hard-coded first tab.
 const pageHistory: number[] = [];
 let restoringPage = false;
 let lyricsOpen = false;
@@ -286,7 +308,6 @@ let lyricButtons: HTMLButtonElement[] = [];
 let lyricNote: HTMLSpanElement | null = null;
 let activeLyric = -1;
 let pillRow: HTMLSpanElement | null = null;
-// Timer that retires the outgoing compact-lyric row once it has slid away.
 let pillSwapTimer = 0;
 let lyricsToken = 0;
 let lyricsRetryTimer = 0;
@@ -315,6 +336,12 @@ let peekKind:
 let peekPage = 1;
 let peekSession: AgentSession | null = null;
 let lastPeekAt = 0;
+let agentApprovals: AgentApproval[] = [];
+let askAnswered = false;
+let askApprovalId = "";
+let askTimer = 0;
+let waitingPeekTimer = 0;
+let peekHeight = NOTCH_PEEK[1];
 let demoMode = false;
 let previousPercent = -1;
 let previousCharging = false;
@@ -325,7 +352,6 @@ let botCursorPollPending = false;
 let botCursorPollAt = 0;
 let botCursorWarned = false;
 let wheelAccum = 0;
-// One gesture may only flip one page, and only after the wheel goes quiet.
 let wheelUsed = false;
 let wheelIdle = 0;
 let lastArtwork = "";
@@ -338,26 +364,36 @@ let volumeHoldTimer = 0;
 let pillVisible = false;
 let pillLabel = "";
 let pillWidth = 0;
-// True while the song is in an instrumental break between two lyric lines:
-// the pill drops back to the ♪ note until the next line is sung.
 let pillGap = false;
 let measureContext: CanvasRenderingContext2D | null = null;
 let vizRaf = 0;
 
-// ---------- time and battery ----------
+/* time and battery */
 
 function two(value: number): string {
   return value.toString().padStart(2, "0");
 }
 
-/* One clock string for both faces, so Settings can change the format once. */
-function clockText(now: Date): string {
+function idleWidth(): number {
+  if (prefs.clockSeconds && !prefs.clock24) return 268;
+  if (prefs.clockSeconds || !prefs.clock24) return 244;
+  return NOTCH_IDLE[0];
+}
+
+function syncIdleWidth(): void {
+  const next = idleWidth();
+  notch.style.setProperty("--idle-w", `${next}px`);
+  if (mode === "idle" && !isMinimal) updateFootprint();
+}
+
+function clockParts(now: Date): { main: string; suffix: string; full: string } {
   const hours = now.getHours();
   const hour = prefs.clock24 ? hours : ((hours + 11) % 12) + 1;
   const head = prefs.clock24 ? two(hour) : String(hour);
   const seconds = prefs.clockSeconds ? `:${two(now.getSeconds())}` : "";
-  const suffix = prefs.clock24 ? "" : hours < 12 ? " AM" : " PM";
-  return `${head}:${two(now.getMinutes())}${seconds}${suffix}`;
+  const suffix = prefs.clock24 ? "" : hours < 12 ? "AM" : "PM";
+  const main = `${head}:${two(now.getMinutes())}${seconds}`;
+  return { main, suffix, full: suffix ? `${main} ${suffix}` : main };
 }
 
 function updateClock(): void {
@@ -365,18 +401,14 @@ function updateClock(): void {
   const weekday = now.toLocaleDateString("en-GB", { weekday: "short" });
   const month = now.toLocaleDateString("en-GB", { month: "short" });
   const date = `${weekday} ${two(now.getDate())} ${month} ${now.getFullYear()}`;
-  const clock = clockText(now);
-  idleTime.textContent = clock;
-  headerClock.textContent = clock;
+  const { main, suffix, full } = clockParts(now);
+  idleTime.innerHTML = suffix
+    ? `${main}<span class="idle-ampm">${suffix}</span>`
+    : main;
+  headerClock.textContent = full;
   headerDate.textContent = date;
 }
 
-/* The battery is a little cell with its percentage, not a ring: the number is
-   the information and the colour is the warning. Charging is always green; on
-   battery the hue walks white → orange → red as it drains — 50 is where people
-   start glancing, 20 where they should be looking for a cable. The charging
-   card reuses the very same cell, only larger, so one battery shape runs
-   through the whole notch. */
 type CellState = "charge" | "ok" | "warn" | "low" | "none";
 
 function cellState(): CellState {
@@ -390,9 +422,6 @@ function cellState(): CellState {
 function cellMarkup(alert = false): string {
   const value = battery.percent < 0 ? 0 : Math.max(0, Math.min(100, battery.percent));
   const label = battery.percent < 0 ? "—" : `${battery.percent}%`;
-  /* % → 20×10 gauge → nub, plus a mark inside the body while the cell has
-     something to say: the bolt while charging, the exclamation when the pack
-     is nearly empty. MacBook-style: the mark rides the middle of the body. */
   const mark = alert
     ? '<span class="cell-alert" aria-hidden="true"><svg viewBox="0 0 10 14"><path d="M5 2.5v5.5M5 10.8v.6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></span>'
     : battery.charging
@@ -405,23 +434,15 @@ function cellMarkup(alert = false): string {
     </span>`;
 }
 
-/* The collapsed bar trades its battery for a sleeve while the session really
-   is playing music — Spotify, Apple Music, YT Music and their kind. A browser
-   tab (Chrome, YouTube, TikTok) keeps the battery: a video thumbnail is not an
-   album. Pause brings the battery back, and a plugged-in machine keeps it
-   too — there the charge is the news. */
 function syncIdleSlot(): void {
   const priority = prefs?.batteryPriority ?? "auto";
   let sleeve = false;
 
   if (priority === "battery") {
-    // Always keep battery icon
     sleeve = false;
   } else if (priority === "music") {
-    // Music artwork replaces it whenever playing, even if charging
     sleeve = media.active && media.playing && Boolean(paintedArt);
   } else {
-    // Auto: show sleeve if playing and not charging
     sleeve =
       media.active && media.playing && lyricsSupported() && !battery.charging && Boolean(paintedArt);
   }
@@ -435,8 +456,6 @@ function renderBattery(): void {
   headerRing.innerHTML = markup;
   syncIdleSlot();
   if (peekKind === "charge" || peekKind === "low" || mode === "charge") {
-    // Same cell as the collapsed bar and the expanded header — one battery
-    // everywhere, just larger here. The percentage stays the big side figure.
     chargeRing.innerHTML = cellMarkup(peekKind === "low");
     chargePct.textContent = battery.percent < 0 ? "—" : `${battery.percent}%`;
   }
@@ -445,10 +464,7 @@ function renderBattery(): void {
 function setBattery(info: BatteryInfo): void {
   battery = info;
   renderBattery();
-  // The left slot of the collapsed notch is a charging light first, art second.
   notch.classList.toggle("is-charging", info.charging && info.percent >= 0);
-  // Crossing the 20% line while unplugged is the one battery event worth a
-  // notification of its own: it lands in the ring and stays in the list.
   const droppedLow =
     seenBattery &&
     !info.charging &&
@@ -456,8 +472,6 @@ function setBattery(info: BatteryInfo): void {
     info.percent <= 20 &&
     (previousPercent > 20 || previousCharging);
   if (droppedLow) {
-    // It still belongs in the notification list for later, but the live alert
-    // is the battery card, not a text toast.
     pushNote(
       {
         id: `low:${Date.now()}`,
@@ -480,14 +494,11 @@ function setBattery(info: BatteryInfo): void {
   seenBattery = true;
 }
 
-// ---------- media ----------
+/* media */
 
 type Palette = {
-  /** Legible UI accent (sliders, active tab) lifted from the sleeve. */
   accent: string;
-  /** The same accent as `r g b`, for translucent washes. */
   accentRgb: string;
-  /** Three gradient stops, in sleeve order. */
   stops: [string, string, string];
 };
 
@@ -541,8 +552,6 @@ function paletteFromImage(source: HTMLImageElement): Palette | null {
   try {
     context.drawImage(source, 0, 0, 36, 36);
     const pixels = context.getImageData(0, 0, 36, 36).data;
-    // Thirty hue buckets: enough to tell a warm sleeve from a cold one, coarse
-    // enough that grain and JPEG noise can't invent colours.
     const buckets = Array.from({ length: 30 }, () => ({ r: 0, g: 0, b: 0, weight: 0 }));
     for (let i = 0; i < pixels.length; i += 4) {
       if (pixels[i + 3] < 128) continue;
@@ -552,13 +561,10 @@ function paletteFromImage(source: HTMLImageElement): Palette | null {
       const max = Math.max(r, g, b);
       const min = Math.min(r, g, b);
       const light = (max + min) / 510;
-      // Skip near-black and near-white: a sleeve's mood lives in its colour.
       if (light < 0.05 || light > 0.96) continue;
       const saturation = max === 0 ? 0 : (max - min) / max;
       if (saturation < 0.08) continue;
       const key = Math.floor(hueOf(r, g, b) / 12) % 30;
-      // Area matters: keep saturation as a gentle tiebreaker so a tiny neon
-      // sticker cannot overpower the album's actual dominant background.
       const weight = 0.35 + saturation * 0.65;
       const bucket = buckets[key];
       bucket.r += r * weight;
@@ -596,12 +602,6 @@ function paletteFromImage(source: HTMLImageElement): Palette | null {
       })
       .sort((a, b) => b.bucket.weight - a.bucket.weight);
 
-    // A sleeve with no saturated colour at all — a monochrome photo, a sepia
-    // forest, a black-and-white cover — used to return null here, which left
-    // the notch on its default blue/purple trim: the rim and wash then had
-    // nothing to do with the record on screen. Such a cover still has a tone,
-    // so take the average of the whole frame and keep that tone's own
-    // temperature instead of inventing a hue.
     let base: number;
     let baseSat = 0;
     let tone = 0;
@@ -650,7 +650,6 @@ function paletteFromImage(source: HTMLImageElement): Palette | null {
       g /= count;
       b /= count;
       base = hueOf(r, g, b);
-      // 0 for a true grey sleeve, up to a whisper of colour for sepia.
       tone = Math.max(r, g, b) === 0 ? 0 : (Math.max(r, g, b) - Math.min(r, g, b)) / Math.max(r, g, b);
       stops = [
         `rgb(${rgbTriple(hslToRgb(base - 6, Math.min(0.3, tone + 0.06), 0.34))})`,
@@ -659,7 +658,6 @@ function paletteFromImage(source: HTMLImageElement): Palette | null {
       ];
     }
 
-    // The UI accent sits lighter than the wash so glyphs stay legible on black.
     const accentRgb = rgbTriple(
       hslToRgb(
         base,
@@ -718,7 +716,6 @@ type PlatformArt = {
   tile: string;
 };
 
-// TikTok's published Simple Icons mark, layered in the app's cyan/red treatment.
 const TIKTOK_NOTE =
   '<path d="M12.525.02c1.31-.02 2.61-.01 3.91-.02.08 1.53.63 3.09 1.75 4.17 1.12 1.11 2.7 1.62 4.24 1.79v4.03c-1.44-.05-2.89-.35-4.2-.97-.57-.26-1.1-.59-1.62-.93-.01 2.92.01 5.84-.02 8.75-.08 1.4-.54 2.79-1.35 3.94-1.31 1.92-3.58 3.17-5.91 3.21-1.43.08-2.86-.31-4.08-1.03-2.02-1.19-3.44-3.37-3.65-5.71-.02-.5-.03-1-.01-1.49.18-1.9 1.12-3.72 2.58-4.96 1.66-1.44 3.98-2.13 6.15-1.72.02 1.48-.04 2.96-.04 4.44-.99-.32-2.15-.23-3.02.37-.63.41-1.11 1.04-1.36 1.75-.21.51-.15 1.07-.14 1.61.24 1.64 1.82 3.02 3.5 2.87 1.12-.01 2.19-.66 2.77-1.61.19-.33.4-.67.41-1.06.1-1.79.06-3.57.07-5.36.01-4.03-.01-8.05.02-12.07z"/>';
 
@@ -727,9 +724,6 @@ function platformTile(background: string, glyph: string): string {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
 
-/* Browser audio rarely ships a thumbnail, and the session only names the app.
-   These marks stand in for the site, so a TikTok clip no longer shows a blank
-   square and "Unknown artist". */
 const PLATFORMS: PlatformArt[] = [
   {
     key: "tiktok",
@@ -811,6 +805,34 @@ const PLATFORMS: PlatformArt[] = [
         '<path d="M46 36h6v16h-6zm14 0h6v16h-6z" fill="#ffffff"/>',
     ),
   },
+  {
+    key: "mediaplayer",
+    label: "Media Player",
+    domain: "mediaplayer.local",
+    stops: ["rgb(255 122 48)", "rgb(20 14 14)", "rgb(165 52 18)"],
+    accent: "rgb(255 154 92)",
+    accentRgb: "255 154 92",
+    tile: platformTile(
+      "#181416",
+      '<circle cx="50" cy="50" r="24" fill="#ff7a30"/>' +
+        '<circle cx="50" cy="50" r="19" fill="none" stroke="#ffd2b3" stroke-opacity="0.35" stroke-width="2"/>' +
+        '<path d="M44 39l19 11-19 11z" fill="#ffffff"/>',
+    ),
+  },
+  {
+    key: "vlc",
+    label: "VLC",
+    domain: "videolan.org",
+    stops: ["rgb(255 136 0)", "rgb(22 14 10)", "rgb(156 68 0)"],
+    accent: "rgb(255 168 64)",
+    accentRgb: "255 168 64",
+    tile: platformTile(
+      "#181310",
+      '<path d="M50 23l13 43H37z" fill="#ff8800"/>' +
+        '<path d="M44 43h12l2.5 8h-17z" fill="#ffffff"/>' +
+        '<rect x="30" y="66" width="40" height="7" rx="3" fill="#ff8800"/>',
+    ),
+  },
 ];
 
 type SiteInfo = { domain: string; label: string; platform: PlatformArt | null };
@@ -818,8 +840,6 @@ type SiteInfo = { domain: string; label: string; platform: PlatformArt | null };
 const DOMAIN_RE =
   /\b((?:[a-z0-9-]+\.)+(?:com|net|org|io|dev|id|co|app|xyz|me|tv|gg|site|ai|so|link|page|fun|art|music|blog|design|studio))\b/;
 
-/* Which site is this sound coming from? A browser session only names the app,
-   so the title, the artist and the album are searched for a brand or a domain. */
 function siteOf(info: MediaInfo): SiteInfo | null {
   if (!info.active) return null;
   const hay = `${info.title} ${info.artist} ${info.album} ${info.source}`.toLowerCase();
@@ -833,15 +853,10 @@ function siteOf(info: MediaInfo): SiteInfo | null {
   if (!match) return null;
   const domain = match[1];
   const parts = domain.split(".");
-  // "rifki.dev" -> "Rifki", "open.spotify.com" -> "Spotify"
   const core = parts.length > 2 ? parts[parts.length - 2] : parts[0];
   return { domain, label: core.charAt(0).toUpperCase() + core.slice(1), platform: null };
 }
 
-/* Browser tabs often publish their own landing title instead of a track -
-   "TikTok - Make Your Day" - and the artwork that comes with it is whatever
-   promo image the site serves, unrelated to what is playing. When the title is
-   only the site talking about itself, the brand tile is the truthful picture. */
 const SITE_TITLE_WORDS = new Set([
   "make",
   "your",
@@ -876,8 +891,6 @@ function siteOwnsTitle(site: SiteInfo, info: MediaInfo): boolean {
   return rest.split(/\s+/).every((word) => SITE_TITLE_WORDS.has(word));
 }
 
-/* A stable single-hue palette for a site with no brand entry: the domain picks
-   the hue, so a portfolio always paints the same gradient. */
 function paletteFromDomain(domain: string): Palette {
   let hash = 0;
   for (const char of domain) hash = (hash * 31 + char.charCodeAt(0)) % 360;
@@ -896,24 +909,16 @@ function paletteFromDomain(domain: string): Palette {
 
 let platformArt = false;
 
-/* A site with no sleeve shows the site itself: its real favicon when one can be
-   fetched, a drawn mark when it cannot, and the brand (or domain) colour. */
 function applySiteArt(site: SiteInfo): void {
   const key = `site:${site.domain}`;
   if (lastArtwork === key) return;
   lastArtwork = key;
-  // A site tile is a placeholder, not a sleeve in the flip history. Clearing
-  // this lets the first real cover still arrive without a turn, and stops a
-  // later return to the previous sleeve from being skipped as "unchanged".
   paintedArt = "";
   platformArt = true;
   art.classList.add("has-art");
   artImg.onerror = null;
   notch.style.setProperty("--art", "none");
   if (site.platform) {
-    // A brand Piko draws is the cover, always. Fetching its favicon afterwards
-    // swapped a crisp mark for a blurry logo mid-track, so the same site showed
-    // two different covers and one of them was wrong.
     setArtImages(site.platform.tile);
   } else {
     const favicon = new Image();
@@ -939,11 +944,7 @@ function applySiteArt(site: SiteInfo): void {
 function artistLabel(): string {
   const artist = (media.artist || "").trim();
   const album = (media.album || "").trim();
-  // Just the artist. "SZA — SOS" reads like a merge of two fields; the album
-  // name is already implied by the sleeve.
   if (artist && !/^unknown(\s+artist)?$/i.test(artist)) return artist;
-  // Browsers usually leave the artist blank, but the creator handle is sitting
-  // in the title, and the site itself is a name worth showing.
   const handle = `${media.title} ${album}`.match(/@[A-Za-z0-9._-]{2,}/);
   const site = siteOf(media);
   if (handle) return site ? `${handle[0]} · ${site.label}` : handle[0];
@@ -952,26 +953,15 @@ function artistLabel(): string {
   return "Unknown artist";
 }
 
-/* A new sleeve turns in on a real card: the front keeps the old cover, the
-   back is pre-loaded with the new one, and one half turn carries the card
-   past the hidden back side where the two faces meet. There is no halfway
-   fold-back, no mirrored picture, and no background card left behind. */
 const ART_FLIP_MS = 640;
 let artFlip = 0;
 let freshTrackAt = 0;
 let paintedArt = "";
-// The sleeve that is really on both faces, and the one waiting for the turn.
-// They part when a new cover arrives while the card is already turning: a
-// second change takes over the turn instead of starting a new one — restarting
-// mid-flight is what read as the flip being cut short.
 let appliedArt = "";
 let pendingArt = "";
 let artTurning = false;
 let artFlipped = false;
 
-// The front, the back face and the collapsed bar all show the same sleeve.
-// They are set together outside a flip; during a flip the back is loaded first
-// and the front is swapped at the hidden halfway point.
 function setArtImages(src: string | null): void {
   for (const img of [artImg, artBackImg, idleArtImg]) {
     if (src) {
@@ -982,12 +972,22 @@ function setArtImages(src: string | null): void {
   }
 }
 
-/* faces: "all" swaps every surface at once; "front" swaps only the faces that
-   are hidden during the second half of a turn (the front card and the
-   collapsed bar), so the cover that is actually facing the viewer is never
-   repainted mid-animation. */
 function applyArt(src: string, faces: "all" | "front" = "all"): void {
-  artImg.onerror = null;
+  artImg.onerror = () => {
+    if (appliedArt !== src) return;
+    artImg.onerror = null;
+    appliedArt = "";
+    paintedArt = "";
+    setArtImages(null);
+    art.classList.remove("has-art");
+    notch.style.setProperty("--art", "none");
+    const fallbackSite = siteOf(media);
+    if (fallbackSite) {
+      applySiteArt(fallbackSite);
+    } else {
+      updateAccent(null);
+    }
+  };
   appliedArt = src;
   if (faces === "all") {
     setArtImages(src);
@@ -998,22 +998,13 @@ function applyArt(src: string, faces: "all" | "front" = "all"): void {
   art.classList.add("has-art");
   notch.style.setProperty("--art", `url("${src.replace(/"/g, "%22")}")`);
   updateAccent(src);
-  // The sleeve can land after the snapshot that asked for it (the catalogue
-  // lookup, a late thumbnail): the collapsed bar swaps as soon as it arrives.
   syncIdleSlot();
 }
 
-/* The card turns on the animation's own clock, not on a timer that was armed
-   before the animation had even started. That timer fired about a frame early,
-   so the front face was still a visible sliver when its picture changed — the
-   flicker, and the cover that looked cut, in the middle of the turn. */
 function turnArt(): void {
   const src = pendingArt;
   if (!src) return;
   artTurning = true;
-  // Alternate between front (0deg) and back (180deg) so the visible face at
-  // the end of a turn stays facing the viewer without snapping 180->0 and
-  // forcing WebView2 to un-cull a hidden preserve-3d layer.
   const toBack = !artFlipped;
   const incomingImg = toBack ? artBackImg : artImg;
   const flipClass = toBack ? "is-flipping" : "is-flipping-back";
@@ -1072,9 +1063,6 @@ function turnArt(): void {
       swap();
       settle();
     }).catch(() => {});
-    // A hidden or throttled document stops the frame loop but not the animation:
-    // this keeps the swap and the settle from waiting for a frame that never
-    // comes.
     window.setTimeout(() => {
       if (!artTurning) return;
       swap();
@@ -1082,7 +1070,6 @@ function turnArt(): void {
     }, ART_FLIP_MS * 1.5);
   };
 
-  // The turn only begins once the incoming face holds a painted bitmap.
   let started = false;
   const go = (): void => {
     if (started) return;
@@ -1096,37 +1083,24 @@ function turnArt(): void {
 }
 
 function paintArtwork(src: string, animate = true): void {
-  // The media poll repeats the same sleeve every second. Repainting (or
-  // flipping) that identical image was what made the cover shiver while a
-  // track was simply playing. Only a real change is allowed through.
   if (!src || src === paintedArt) return;
   paintedArt = src;
   const token = ++artFlip;
-  // A card already in the air keeps turning; the new sleeve takes the back
-  // face and wins the swap when the turn lands.
   if (artTurning) {
     pendingArt = src;
     return;
   }
-  // The first sleeve gets the same turn as any other. Skipping it to "avoid
-  // catching up on open" just meant covers that arrive quickly — the normal
-  // case — never animated at all, which is the flip going missing.
   if (!animate) {
     artFlipped = false;
     artInner.classList.remove("is-flipped", "is-flipping", "is-flipping-back");
     applyArt(src);
     return;
   }
-  // The turn starts now, not after a separate probe has finished downloading
-  // the same sleeve: that preload put a visible beat between the track changing
-  // and the card moving, which is what read as the cover simply loading in.
   void token;
   pendingArt = src;
   turnArt();
 }
 
-/* Some players (Spotify especially) publish a title and artist but no thumbnail.
-   The iTunes catalogue is a public, keyless way to find the sleeve again. */
 let artworkLookup = 0;
 
 let lookupKey = "";
@@ -1134,8 +1108,6 @@ let lookupKey = "";
 async function lookupArtwork(title: string, artist: string): Promise<void> {
   const clean = title.replace(/\s*[—–-]\s*(?:from|feat\.?)\s.*$/i, "").trim();
   if (!clean) return;
-  // The poll repeats this every half second for a track the catalogue does not
-  // know; ask once per track instead of firing a request per snapshot.
   const key = `${clean}|${artist}`;
   if (key === lookupKey) return;
   lookupKey = key;
@@ -1148,12 +1120,11 @@ async function lookupArtwork(title: string, artist: string): Promise<void> {
     const json = (await response.json()) as { results?: { artworkUrl100?: string }[] };
     const found = json.results?.[0]?.artworkUrl100;
     if (token !== artworkLookup || !found) return;
-    if (media.artwork) return; // a real sleeve arrived while we were asking
+    if (media.artwork) return;
     const sleeve = found.replace(/\/100x100bb\.jpg$/, "/600x600bb.jpg");
     lastArtwork = sleeve;
     paintArtwork(sleeve);
   } catch {
-    /* offline or no match: the site mark or the pixel face stays */
   }
 }
 
@@ -1161,43 +1132,23 @@ function setMedia(info: MediaInfo): void {
   const signature = `${info.title}|${info.artist}|${info.source}`;
   const changed = signature !== mediaSignature;
   const sameTrack = !changed && media.active && info.active && !scrubbing;
-  // A real hand-off from one playing track to the next (not the first
-  // snapshot of a session): the clock must start over, and the session may
-  // still be quoting the old track's position for a beat.
   const switching = changed && media.active && info.active && mediaSignature !== "";
-  // A paused app that merely became "current" must not steal the screen: the
-  // session that is actually playing keeps it. Last line of defence for the
-  // one-poll flash of another app's sleeve over the track you are listening to.
   const stranger =
     media.active && media.playing && info.active && !info.playing && info.source !== media.source;
   if (stranger) return;
-  // Where the playhead really is, before this snapshot overwrites the clock.
   const live = sameTrack ? currentPosition() : 0;
-  // Right after a local seek the session still reports the old spot. Leave our
-  // own clock alone for a beat instead of letting the stale snapshot drag the
-  // bar (and the lyric) back and forth.
   const settling = sameTrack && performance.now() - lastSeekAt < 1100;
   media = info;
   mediaSignature = signature;
   if (switching) freshTrackAt = performance.now();
 
-  // Polls can arrive a beat late. Only a real jump (a seek) may move the clock,
-  // never a stale position — that is what used to snap the lyric back a line.
   const parsed = Math.max(0, info.position || 0);
   let position = parsed;
   let rewound = false;
-  // A poll that arrives late must never rewind the clock (Spotify reports its
-  // position in coarse steps, which dragged the lyric back a line). A genuine
-  // backward jump is different: the song was restarted, looped, or moved by
-  // another player, and the lyric has to follow it. Small wobbles (<3s) are
-  // still ignored so a coarse report cannot un-sing the current line.
   if (sameTrack && info.playing && !settling) {
     rewound = parsed < live - 3;
     position = rewound ? parsed : Math.max(parsed, live);
   }
-  // Right after a hand-off the session can still quote the previous track's
-  // clock. Hold the bar at the start through that window instead of snapping
-  // to a stranger's time — that snap was the "glitch" on pressing next.
   if (switching && performance.now() - freshTrackAt < 1500 && position > 1.5) position = 0;
   if (!scrubbing && !settling) {
     progressBaseAt = performance.now();
@@ -1206,9 +1157,6 @@ function setMedia(info: MediaInfo): void {
   lastProgressKey = -1;
 
   const site = siteOf(info);
-  // A site's own landing title comes with the site's promo artwork, not the
-  // video's. The brand tile is the honest picture there; a real track title
-  // still keeps its sleeve.
   const brandTitle = site ? siteOwnsTitle(site, info) : false;
   if (info.artwork && !brandTitle && info.artwork !== lastArtwork) {
     platformArt = false;
@@ -1218,19 +1166,12 @@ function setMedia(info: MediaInfo): void {
     applySiteArt(site);
   } else if (!info.artwork) {
     if (info.active) {
-      // A track usually announces itself before its thumbnail exists. Hold the
-      // outgoing sleeve on the card and let the catalogue answer, instead of
-      // dropping to a dark tile and coming back — that blink was the cover
-      // flashing on every hand-off.
       lastArtwork = "";
       void lookupArtwork(info.title, info.artist);
     } else {
       platformArt = false;
       artImg.onerror = null;
       lastArtwork = "";
-      // Forget what was painted: if the same sleeve comes back after a pause,
-      // the src equality check must not swallow the repaint and leave the art
-      // blank.
       paintedArt = "";
       setArtImages(null);
       art.classList.remove("has-art");
@@ -1246,10 +1187,6 @@ function setMedia(info: MediaInfo): void {
     window.clearTimeout(lyricsRetryTimer);
     if (!lyricsSupported() && lyricsOpen) setLyricsOpen(false);
     if (info.active && info.title && lyricsSupported()) {
-      // A new track's words are not the old track's words. Dropping the
-      // previous song's lines (and the pill line) before asking is what keeps
-      // a slow or rate-limited lookup from singing the last song over this
-      // one: the note stands in until the right words land.
       lyricsData = null;
       clearLyricsDom();
       void loadLyrics(info);
@@ -1258,9 +1195,6 @@ function setMedia(info: MediaInfo): void {
       lyricsData = null;
       renderLyrics();
     }
-    // The button unlocks as soon as a track with words is playing, instead of
-    // waiting for the fetch to return. That wait is exactly what made a slow
-    // or rate-limited catalogue look like a dead button.
     refreshLyricsButton();
   } else if (
     info.active &&
@@ -1270,15 +1204,10 @@ function setMedia(info: MediaInfo): void {
     !lyricsData.found &&
     lyricsRetryFor !== signature
   ) {
-    // The first snapshot usually lands before the session reports a duration,
-    // and LRCLIB needs it to match. Retry once the clock is known, or lyrics
-    // would simply never appear for tracks that started muted/loading.
     lyricsRetryFor = signature;
     void loadLyrics(info);
   }
   renderMedia();
-  // A real rewind (repeat, loop, a seek from another app) must move the words
-  // back; the ordinary poll guard above deliberately refuses to.
   if (rewound) syncLyrics(position * 1000, true);
 }
 
@@ -1289,7 +1218,7 @@ function renderMedia(): void {
   mediaTitle.textContent = active
     ? media.title || "Unknown track"
     : "Not Playing";
-  mediaArtist.textContent = active ? artistLabel() : "Play something and it lands here.";
+  mediaArtist.textContent = active ? artistLabel() : "";
 
   artImg.alt = active && media.title ? `${media.title} artwork` : "";
   if (!art.classList.contains("has-art")) {
@@ -1303,9 +1232,6 @@ function renderMedia(): void {
   prev.style.opacity = active && media.canPrev ? "1" : "0.32";
   next.style.opacity = active && media.canNext ? "1" : "0.32";
 
-  // The glyph is rebuilt only when the state really flipped. Rewriting it on
-  // every poll would restart the morph a second apart, and the icon would read
-  // as permanently jittering instead of answering the click.
   if (media.playing !== paintedPlaying) {
     const first = paintedPlaying === null;
     paintedPlaying = media.playing;
@@ -1366,17 +1292,12 @@ function paintProgress(): void {
   if (key === lastProgressKey) return;
   lastProgressKey = key;
   setProgressVisual(position);
-  // The lyric follows the clock forwards on its own. When the clock jumps
-  // backwards (repeat, loop, external seek) the highlight must jump too, or it
-  // stays on a line the song already left behind.
   const rewound = lastPaintPosition >= 0 && position < lastPaintPosition - 3;
   lastPaintPosition = position;
   syncLyrics(position * 1000, rewound);
 }
 
 function progressLoop(): void {
-  // The collapsed lyric pill keeps ticking: the notch is closed, but the line
-  // hanging under it still has to follow the song.
   const lyricPill = mode === "idle" && lyricsOpen && media.active;
   if (mode !== "open" && !lyricPill) {
     progressRaf = 0;
@@ -1397,8 +1318,6 @@ function stopProgress(): void {
 
 const transportTapTimers = new WeakMap<HTMLButtonElement, number>();
 
-/* One press, one conveyor step. Resetting the timer per button keeps rapid
-   clicks restarting cleanly without an earlier timeout cutting off the step. */
 function tapTransport(button: HTMLButtonElement, direction: number): void {
   if (button.disabled) return;
   const prevTimer = transportTapTimers.get(button);
@@ -1419,9 +1338,6 @@ function tapTransport(button: HTMLButtonElement, direction: number): void {
 function control(action: "toggle" | "next" | "prev"): void {
   if (!media.active) return;
   if (action === "toggle") {
-    // Capture the playhead before the flag flips: currentPosition() reads
-    // `playing`, so computing it afterwards snapped the bar back to the last
-    // poll on pause (and ran it forward on resume).
     const live = currentPosition();
     media = { ...media, playing: !media.playing };
     progressBasePos = live;
@@ -1430,7 +1346,6 @@ function control(action: "toggle" | "next" | "prev"): void {
   }
   if (isTauri) {
     void invoke("media_control", { action }).catch(() => {
-      /* media session can disappear mid-click */
     });
   }
 }
@@ -1441,8 +1356,6 @@ function seekTo(seconds: number): void {
   progressBasePos = target;
   progressBaseAt = performance.now();
   lastProgressKey = -1;
-  // A jump from a click (timeline or lyric) glides; a frame-by-frame drag
-  // never sets this class, so scrubbing stays glued to the pointer.
   lastSeekAt = performance.now();
   seek.classList.add("is-gliding");
   window.clearTimeout(seekGlideTimer);
@@ -1454,7 +1367,7 @@ function seekTo(seconds: number): void {
   syncLyrics(target * 1000, true);
 }
 
-// ---------- volume ----------
+/* volume */
 
 function renderVolume(): void {
   const level = Math.max(0, Math.min(1, audio.muted ? 0 : audio.volume));
@@ -1467,14 +1380,9 @@ function renderVolume(): void {
 }
 
 function pushVolume(): void {
-  // Our own change is the truth for a moment, and it must not come back as an
-  // "external" change and pop the HUD when the panel closes.
   lastKnownVolume = audio.volume;
   lastKnownMuted = audio.muted;
   if (!isTauri) return;
-  // Without this stamp the poll could read the endpoint before Windows
-  // applied it and snap the slider back, which looked like the level
-  // resetting itself mid-drag.
   audioSyncAt = performance.now();
   void invoke("set_audio_volume", { volume: audio.volume, muted: audio.muted }).catch(() => {});
 }
@@ -1483,13 +1391,9 @@ let lastKnownMuted: boolean | null = null;
 let lastKnownVolume: number | null = null;
 let volumePolledAt = 0;
 
-/* The level is polled in the background, not only while the panel is open:
-   the Windows volume keys change the endpoint without telling anyone, and the
-   notch answers with its own HUD the way macOS does. A change made inside the
-   panel is stamped by pushVolume(), so the poll knows to stay quiet. */
 async function syncVolume(): Promise<void> {
   if (!isTauri || audioDrag) return;
-  if (performance.now() - volumePolledAt < 380) return;
+  if (performance.now() - volumePolledAt < 100) return;
   if (performance.now() - audioSyncAt < 520) return;
   volumePolledAt = performance.now();
   try {
@@ -1503,28 +1407,20 @@ async function syncVolume(): Promise<void> {
     const muteChanged = prevMuted === null || nextMuted !== prevMuted;
     lastKnownVolume = nextVolume;
     lastKnownMuted = nextMuted;
-    // Polling every 420ms must not rewrite the slider when nothing moved.
     if (!levelChanged && !muteChanged) return;
     audio = { volume: nextVolume, muted: nextMuted };
     renderVolume();
 
     if (prevVolume === null || prevMuted === null || mode === "open") return;
     if (nextMuted !== prevMuted) {
-      // Mute has its own bell card; a crossed speaker is not news on its own.
       showSilentPeek(nextMuted);
     } else if (!nextMuted && Math.abs(nextVolume - prevVolume) > 0.004) {
       showVolumePeek(nextVolume);
     }
   } catch {
-    /* no audio endpoint, keep the last known level */
   }
 }
 
-/* Windows has no brightness event: the intensity keys are handled by the
-   shell, so the notch polls WMI the way it polls the audio endpoint. Two
-   unanswered reads in a row mean the panel is not adjustable at all (a desktop
-   monitor driven over DDC), and the poll then stops for good instead of paying
-   for a query that can never move. */
 let lastKnownBrightness: number | null = null;
 let brightnessPolledAt = 0;
 let brightnessMisses = 0;
@@ -1532,7 +1428,7 @@ let brightnessDone = false;
 
 async function syncBrightness(): Promise<void> {
   if (!isTauri || brightnessDone || !hudAllows("brightness")) return;
-  if (performance.now() - brightnessPolledAt < 700) return;
+  if (performance.now() - brightnessPolledAt < 160) return;
   brightnessPolledAt = performance.now();
   try {
     const state = await invoke<BrightnessInfo>("brightness_state");
@@ -1544,31 +1440,21 @@ async function syncBrightness(): Promise<void> {
     const next = Math.max(0, Math.min(1, state.level));
     const prev = lastKnownBrightness;
     lastKnownBrightness = next;
-    // The first read is a baseline, not news, and an expanded panel is a
-    // conversation in progress — the same two rules the level poll obeys.
     if (prev === null || Math.abs(next - prev) < 0.01 || mode === "open") return;
     showBrightnessPeek(next);
   } catch {
-    /* an older core without the command: stay quiet */
   }
 }
 
-// ---------- beat-reactive visualizer ----------
+/* beat-reactive visualizer */
 
 let vizBars: HTMLElement[] = [];
-// Live levels from the Rust loopback capture (0..1 per band). Empty in the
-// browser demo, where the playhead-driven profile is used instead.
 let spectrum: number[] = [];
 let spectrumAt = 0;
-// Where each bar is drawn right now. The capture arrives about every 33ms; a
-// bar that snaps to the newest packet lags the sound by that step, so the
-// drawn height eases toward the packet instead of swapping to it.
 let vizDrawn: number[] = [];
 const SPECTRUM_WEIGHTS = [0.62, 0.86, 1, 0.86, 0.62];
 
 function collectVizBars(): void {
-  // Collected when the loop starts rather than at module load: the header
-  // lives inside the expanded shell, so it can be later than this module.
   vizBars = [
     ...(Array.from(idleBars.children) as HTMLElement[]),
     ...(Array.from(headerBars.children) as HTMLElement[]),
@@ -1576,15 +1462,10 @@ function collectVizBars(): void {
 }
 
 type VizProfile = {
-  /** Pulses per second, guessed from the track itself. */
   rate: number;
-  /** How much the off-beat answers the downbeat. */
   swing: number;
-  /** Per-bar character, centre bar always full. */
   weights: number[];
-  /** Per-bar lag, so the five bars never march in lockstep. */
   phases: number[];
-  /** Slow swell riding under the beat. */
   air: number;
 };
 
@@ -1600,9 +1481,6 @@ function hashKey(key: string): number {
   return Math.abs(hash);
 }
 
-/* System audio is not sampled, so the pulse is derived from the track's own
-   identity plus its playhead: every song gets its own tempo guess, bar shape
-   and lag pattern instead of one generic bounce. */
 function vizProfileFor(): VizProfile {
   const key = `${media.title}|${media.artist}|${media.duration.toFixed(1)}`;
   if (vizProfile && key === vizProfileKey) return vizProfile;
@@ -1624,8 +1502,6 @@ function vizProfileFor(): VizProfile {
 }
 
 function vizHeights(at: number): number[] {
-  // Runs off the song's own playhead instead of a free-running timer, so the
-  // pulse stays in step with the track and freezes the instant it is paused.
   const profile = vizProfileFor();
   const beat = at * profile.rate;
   const kick = Math.pow(1 - (beat % 1), 2.4);
@@ -1633,7 +1509,6 @@ function vizHeights(at: number): number[] {
   const level = audio.muted ? 0.2 : 0.6 + 0.4 * audio.volume;
   return profile.weights.map((weight, i) => {
     const spread = Math.abs(i - 2);
-    // each bar owns a phase-shifted copy of the beat: a shape, not five copies
     const local = Math.pow(1 - ((beat + profile.phases[i]) % 1), 2.4);
     const trail = Math.max(0.25, 1 - spread * 0.14);
     const energy =
@@ -1655,10 +1530,6 @@ function vizFrame(): void {
     });
     return;
   }
-  // A stale or flat capture is not audio-reactive. It used to leave the notch
-  // flat (all five bars on the floor) for a whole session when the WASAPI
-  // loopback could not open, which reads as a dead visualiser; the playhead
-  // shape is the honest fallback — it still moves with the track.
   const peak = spectrum.reduce((max, value) => (value > max ? value : max), 0);
   const live = spectrum.length > 0 && peak > 0.02 && performance.now() - spectrumAt < 500;
   const heights = live
@@ -1666,9 +1537,6 @@ function vizFrame(): void {
         Math.min(1, (spectrum[Math.min(spectrum.length - 1, i)] ?? 0) * 1.12) * weight,
       )
     : vizHeights(currentPosition());
-  // Rise faster than it falls: a hit should land on the frame it arrives, while
-  // the browser preview eases between frames. Desktop levels are already
-  // smoothed by the audio capture thread and should not be delayed a second time.
   const drawn = live
     ? heights
     : heights.map((height, i) => {
@@ -1678,8 +1546,6 @@ function vizFrame(): void {
         return vizDrawn[i];
       });
   vizBars.forEach((bar, i) => {
-    // The collapsed and header clusters share one shape: wrap the index so
-    // every bar gets a real weight (a NaN height would leave the old one).
     const weight = drawn[i % drawn.length];
     bar.style.height = `${(4 + Math.min(1, weight) * 18).toFixed(1)}px`;
   });
@@ -1695,7 +1561,7 @@ function startViz(): void {
   vizRaf = requestAnimationFrame(vizFrame);
 }
 
-// ---------- lyrics ----------
+/* lyrics */
 
 function clearLyricsDom(): void {
   lyricsLines.replaceChildren();
@@ -1711,28 +1577,17 @@ function clearLyricsDom(): void {
   lyricsPanel.classList.remove("is-plain");
 }
 
-// ---------- compact lyrics (inside the collapsed notch) ----------
+/* compact lyrics (inside the collapsed notch) */
 
 function measurePill(text: string): number {
   if (!measureContext) measureContext = document.createElement("canvas").getContext("2d");
   let textWidth = text.length * 7;
   if (measureContext) {
-    // Must name the same face the pill renders in, or the notch is sized to
-    // the wrong metrics and clips the line.
     measureContext.font = '600 13.5px "SF Pro", "Segoe UI", system-ui, sans-serif';
     textWidth = measureContext.measureText(text).width;
   }
-  // note icon (16px) + gap (10px) + padding (36px). The pill tracks the line
-  // itself, so a long lyric stretches the notch instead of cutting to "…".
-  // The margin is generous because the canvas font can be a hair narrower
-  // than what the final "SF Pro" render uses.
   return Math.round(Math.min(720, Math.max(240, textWidth + 82)));
 }
-
-/* The collapsed pill shows one line, not a translated column. The old column
-   stacked every lyric 24px apart inside the 40px window, so each change
-   painted the outgoing and incoming rows together — at the intro the ♪ and the
-   first line visibly collided. One row = one readable line, always. */
 
 function pillLine(text: string): HTMLSpanElement {
   const row = document.createElement("span");
@@ -1747,17 +1602,11 @@ function buildPillRow(): void {
   idleLyricTrack.replaceChildren(row);
 }
 
-/* A new line slides in exactly like the opened lyrics column: the outgoing row
-   rises out of the 40px window and the incoming one rises into it. The old code
-   swapped textContent in place, which is why the collapsed state looked like it
-   had no animation at all. */
 function paintPill(text: string): void {
   const next = text || "";
   if (!pillRow) return;
   if (pillRow.textContent === next) return;
   const previous = pillRow;
-  // Abandon any swap still in flight: its timer would otherwise fire later and
-  // remove the row that is now the visible line.
   idleLyricTrack.querySelectorAll(".idle-lyric-row.is-leaving").forEach((node) => node.remove());
   const incoming = pillLine(next);
   incoming.classList.add("is-entering");
@@ -1766,9 +1615,6 @@ function paintPill(text: string): void {
   idleLyricTrack.appendChild(incoming);
   pillRow = incoming;
   window.clearTimeout(pillSwapTimer);
-  // A timer, not `animationend`: reduced motion finishes the animation in 1ms
-  // and a cancelled one never fires at all, both of which would leave two rows
-  // stacked in the window.
   pillSwapTimer = window.setTimeout(() => {
     previous.remove();
     incoming.classList.remove("is-entering");
@@ -1778,19 +1624,11 @@ function paintPill(text: string): void {
 function setPillText(text: string, _index = -1): void {
   pillLabel = text;
   if (text) pillWidth = measurePill(text);
-  // The music note is part of the resolved line, not a fallback painted after
-  // the fact. Clearing to "" and then re-painting the note on every tick tore
-  // it down and sprang it back in twice a second, so a track without lyrics had
-  // a note that never sat still.
   paintPill(text || (lyricsOpen && media.active ? "♪" : ""));
   updatePill();
 }
 
 function updatePill(): void {
-  // Compact lyrics inside the collapsed notch: the line hangs under the bar
-  // for as long as lyrics are on and a track is loaded. Before the first line
-  // (or while the words are still landing) the note stands in, so the bar
-  // never looks empty - paused or playing.
   const timerActive = timerRunning || timerLeft < timerTotal;
   const peekActive = mode !== "idle" && mode !== "open";
   const fallback = lyricsOpen && media.active ? "♪" : "";
@@ -1810,15 +1648,10 @@ function updatePill(): void {
   if (show) {
     if (!pillRow) buildPillRow();
     paintPill(label);
-    // The words may have moved on while the pill was closed (the progress loop
-    // stops with the panel). Catch up on the first frame instead of showing a
-    // stale line until the next half-second tick.
     if (changed && lyricsData && lyricButtons.length > 0) {
       syncLyrics(currentPosition() * 1000, true);
     }
     notch.style.setProperty("--notch-w", `${pillLabel ? pillWidth : measurePill(label)}px`);
-    // Lyrics can land after the shell collapsed; keep the clock running so the
-    // line appears (and advances) without waiting for the panel to open again.
     startProgress();
   } else {
     notch.style.removeProperty("--notch-w");
@@ -1836,13 +1669,8 @@ function showLyricsLoading(): void {
   lyricsKicker.textContent = "Searching lyrics";
   lyricsProvider.textContent = "LRCLIB";
   lyricsLines.replaceChildren();
-  // The previous song's alignment must not survive into the loading sheet.
   lyricsLines.style.transition = "none";
   lyricsLines.style.transform = "translate3d(0px, 0px, 0px)";
-  // A lookup is not instant (LRCLIB is paced at one request a second and the
-  // ladder tries several rounds), but the pane is about to be filled with the
-  // real lines: one quiet quote mark holds the column, and nothing moves. The
-  // kicker above still names the lookup, so no spinner is needed here.
   const quote = document.createElement("div");
   quote.className = "lyrics-quote";
   quote.textContent = "\u201C \u201D";
@@ -1852,10 +1680,6 @@ function showLyricsLoading(): void {
 
 const LYRICS_BLOCKED_SITES = new Set(["youtube", "tiktok", "instagram", "twitch"]);
 
-/* Video-first platforms never publish a lyric sheet, and a browser tab that
-   only names a video title is not a song either. Music stays enabled: any
-   session that reports an artist, YouTube Music (same domain, different app)
-   and the native players all carry a real track. */
 const BROWSER_SOURCE_RE =
   /(chrome|chromium|edge|firefox|brave|opera|vivaldi|arc|safari|browser)/i;
 const VIDEO_TITLE_RE =
@@ -1865,15 +1689,11 @@ function lyricsBlockedSite(): string | null {
   const site = siteOf(media);
   const hay = `${media.source} ${media.title} ${media.album}`;
   if (site?.platform && LYRICS_BLOCKED_SITES.has(site.platform.key)) {
-    // A music player on a video domain is still a music player.
     if (site.platform.key === "youtube" && /youtube\s*music/i.test(hay)) return null;
     return site.label;
   }
   if (BROWSER_SOURCE_RE.test(media.source)) {
-    // No artist at all: a video tab, and there is no track to sheet.
     if (!media.artist.trim()) return media.source;
-    // The browser names the song, the title says what is on screen. A video
-    // that happens to have a soundtrack is still a video.
     if (VIDEO_TITLE_RE.test(media.title)) return "Video";
     return null;
   }
@@ -1901,9 +1721,6 @@ function refreshLyricsButton(): void {
   );
 }
 
-/* Cloudflare does not send a "come back later" that the panel can wait on, so
-   Piko schedules its own quiet retry. The retry is bound to the track that was
-   blocked: changing song cancels it. */
 function scheduleLyricsRetry(signature: string): void {
   window.clearTimeout(lyricsRetryTimer);
   lyricsRetryTimer = window.setTimeout(() => {
@@ -1916,8 +1733,6 @@ async function loadLyrics(info: MediaInfo): Promise<void> {
   if (!info.title) return;
   if (!lyricsSupported()) return;
   const token = ++lyricsToken;
-  // The caller clears the previous song's lines first (see setMedia), so an
-  // empty column here is expected: the note is the loading state.
   if (lyricButtons.length === 0) showLyricsLoading();
 
   if (demoMode) {
@@ -1954,18 +1769,12 @@ async function loadLyrics(info: MediaInfo): Promise<void> {
 }
 
 function renderLyrics(): void {
-  // Nothing that can publish lyrics: no panel, no note in the pill, and the
-  // button stays in place but inert, so stopping playback never shifts the
-  // transport row.
   if (!lyricsSupported()) {
     if (lyricsOpen) setLyricsOpen(false);
     lyricsData = null;
     lyricButtons = [];
     lyricNote = null;
     lyricsPanel.classList.remove("is-loading", "is-empty", "is-plain");
-    // The button never leaves the controls: hiding it in silence moved the
-    // transport row around every time playback stopped. It stays in place and
-    // just goes inert until a track that can publish lyrics is back.
     refreshLyricsButton();
     setPillText("");
     return;
@@ -1979,11 +1788,6 @@ function renderLyrics(): void {
   clearLyricsDom();
   const data = lyricsData;
   const synced = data.synced.filter((line) => line.text.trim().length > 0);
-  // Do NOT fake-convert plain lines to synced here — Rust already does that
-  // in flat(). A JS re-conversion produces wrong timestamps that cause the
-  // pill to stay on ♪ for most of the song.
-  // New lines arrive through a blur morph instead of popping in: one entrance
-  // per render, content steady afterwards (see .lyrics-viewport.is-entering).
   lyricsViewport.classList.remove("is-entering");
   void lyricsViewport.offsetWidth;
   lyricsViewport.classList.add("is-entering");
@@ -1999,8 +1803,6 @@ function renderLyrics(): void {
     lyricsViewport.style.display = "";
     lyricsEmpty.hidden = true;
     lyricsPanel.classList.remove("is-empty");
-    // The note is the first row of the column: before the first line it is the
-    // active (white, centred) row, then it scrolls up as the lyrics begin.
     const note = document.createElement("span");
     note.className = "lyric-line lyric-note";
     note.textContent = "♪";
@@ -2032,7 +1834,6 @@ function renderLyrics(): void {
 
   if (data.plain.length > 0) {
     lyricsKicker.textContent = "Lyrics";
-    // Name the service that actually answered: a flat fallback is not LRCLIB.
     lyricsProvider.textContent = `${data.source || "LRCLIB"} · unsynced`;
     lyricsViewport.style.display = "";
     lyricsEmpty.hidden = true;
@@ -2047,8 +1848,6 @@ function renderLyrics(): void {
     return;
   }
 
-  // Rate-limited or challenged by the catalogue's CDN: this is not "no such
-  // song", and saying so would be a lie the user could see through.
   if (data.blocked) {
     showLyricsEmpty(
       "Catalogue is busy",
@@ -2058,10 +1857,6 @@ function renderLyrics(): void {
     return;
   }
 
-  // Nothing in the catalogue — for browsers and native players alike — the
-  // honest message is the same: not found yet, playback still works. The old
-  // "video audio rarely ships with lyrics" read as if browsers were excluded
-  // on purpose, while they were the exact case the user was playing.
   showLyricsEmpty(
     "No lyrics for this one",
     "The lyrics catalogue has no row for this track yet. Playback and controls still work.",
@@ -2071,26 +1866,19 @@ function renderLyrics(): void {
 function showLyricsEmpty(title: string, sub: string): void {
   lyricsViewport.style.display = "none";
   lyricsEmpty.hidden = false;
-  // A message arrives where it stands: fade and focus, no travel. There is
-  // nowhere for it to slide from, so it must not try.
   lyricsEmpty.classList.remove("is-revealing");
   void lyricsEmpty.offsetWidth;
   lyricsEmpty.classList.add("is-revealing");
   window.setTimeout(() => lyricsEmpty.classList.remove("is-revealing"), 520);
-  // text only: no note, no leftover lines sitting on top of the message
   lyricsPanel.classList.remove("is-empty", "is-plain");
   lyricsEmptyTitle.textContent = title;
   lyricsEmptySub.textContent = sub;
   lyricsKicker.textContent = "Lyrics";
   lyricsProvider.textContent = "LRCLIB";
-  // Not found is not "nothing playing": the collapsed notch keeps the ♪ note
-  // hanging under the bar, exactly like the intro state, so the pill never
-  // blinks out just because the catalogue came back empty.
   if (media.active) setPillText("♪", -1);
 }
 
 function renderLyricsState(): void {
-  // Used when metadata changes without refetching (play/pause, art, etc).
   if (!lyricsData) return;
   if (lyricsData.synced.length || lyricsData.plain.length || lyricsData.instrumental) {
     lyricsViewport.style.display = "";
@@ -2098,9 +1886,6 @@ function renderLyricsState(): void {
   }
 }
 
-/* Keeps the current row centred in the short lyric viewport. The column is
-   translated, so the note and past lines slide up out of the mask — the panel
-   only ever shows a small excerpt, never the whole song. */
 function alignLyrics(snap = false): void {
   if (!lyricsOpen) return;
   const target = activeLyric === -1 ? lyricNote : lyricButtons[activeLyric];
@@ -2118,32 +1903,22 @@ function alignLyrics(snap = false): void {
   lyricsLines.style.transform = transform;
 }
 
-/* A long silence between two lines is an instrumental break, not a missing
-   lyric: the lines around it stay where they are, and the pill falls back to
-   the ♪ note it shows before the first word. */
 function inInstrumentalGap(ms: number, index: number): boolean {
   if (index < 0) return false;
   const current = Number(lyricButtons[index]?.dataset.time ?? "0");
   const next = lyricButtons[index + 1];
   if (!next) {
-    // Outro: the track keeps playing after the last word, and that tail is
-    // instrumental too. This used to hold the final line on screen until the
-    // song ended, so the pill never returned to ♪.
     const end = media.duration > 0 ? media.duration * 1000 : Infinity;
     if (end - current < 6000) return false;
     return ms > current + 4500;
   }
   const gap = Number(next.dataset.time ?? "0") - current;
   if (gap < 7000) return false;
-  // Only the last 2.5s of a long break is the note's: flipping to ♪ right after
-  // the timestamp made it appear while the line was still being sung.
   return ms > current + gap - 2500;
 }
 
 function lyricIndexAt(ms: number): number {
   if (!lyricsData || lyricButtons.length === 0) return -1;
-  // No artificial lookahead — LRCLIB timestamps are accurate. A tiny 50ms
-  // margin only covers real IPC jitter, not a fake early-trigger.
   let index = -1;
   for (let i = 0; i < lyricButtons.length; i++) {
     const time = Number(lyricButtons[i].dataset.time ?? "0");
@@ -2154,13 +1929,10 @@ function lyricIndexAt(ms: number): number {
 }
 
 function syncLyrics(ms: number, force = false): void {
-  // No data at all — nothing to sync, pill stays empty.
   if (!lyricsData) {
     setPillText("", -1);
     return;
   }
-  // Data arrived but DOM not built yet (render still in progress) — wait,
-  // don't show ♪ when we know lyrics exist.
   if (lyricButtons.length === 0) {
     if (!lyricsData.found || (!lyricsData.synced.length && !lyricsData.plain.length)) {
       setPillText("", -1);
@@ -2169,13 +1941,7 @@ function syncLyrics(ms: number, force = false): void {
   }
   const index = lyricIndexAt(ms);
   const gap = inInstrumentalGap(ms, index);
-  // The instrumental state flips without the line index moving, so it has to
-  // be part of the change test or the pill would hold the last sung line for
-  // the whole break.
   if (index === activeLyric && gap === pillGap && !force) return;
-  // A late poll or a wobbling clock must never un-sing the current line.
-  // Only a real seek (force) may move the highlight backwards — Spotify's
-  // coarse position reports were dragging it back one or two lines mid-song.
   if (!force && index < activeLyric) return;
   activeLyric = index;
   pillGap = gap;
@@ -2183,11 +1949,7 @@ function syncLyrics(ms: number, force = false): void {
     button.classList.toggle("is-active", i === index);
     button.classList.toggle("is-past", i < index);
   });
-  // Before the first lyric (intro) the note itself is the current line:
-  // white, centred, scrolling up once the words start.
   lyricNote?.classList.toggle("is-active", index === -1);
-  // Instrumental gap or intro: always show ♪, never empty string.
-  // The old `media.playing ? "♪" : ""` left a blank pill when paused.
   const lineIndex = index >= 0 && !gap ? index : -1;
   setPillText(
     lineIndex >= 0 ? (lyricButtons[lineIndex]?.textContent ?? "") : "♪",
@@ -2202,11 +1964,7 @@ function setLyricsOpen(open: boolean): void {
   lyricsOpen = open;
   updateEffectiveMinimal();
   const at = currentPosition() * 1000;
-  // Highlight the current line *before* the panel starts animating in: the
-  // words are already correct on the first painted frame, with no catch-up.
   if (open && lyricsData && lyricButtons.length > 0) syncLyrics(at, true);
-  // Panel opened while we have nothing to show (e.g. the fetch landed before
-  // the track had a duration): ask again instead of showing an empty panel.
   if (open && !lyricsData && media.active && media.title) void loadLyrics(media);
   pageNow.classList.toggle("is-lyrics", open);
   notch.classList.toggle("is-lyrics", open && page === 0);
@@ -2218,8 +1976,6 @@ function setLyricsOpen(open: boolean): void {
   if (open) {
     lyricsKicker.textContent = "Synced lyrics";
     startProgress();
-    // Snap the current line (or the note) to the middle before the panel is
-    // painted, so opening never shows a row drifting into place.
     alignLyrics(true);
     requestAnimationFrame(() => alignLyrics(true));
   } else {
@@ -2228,10 +1984,8 @@ function setLyricsOpen(open: boolean): void {
   }
 }
 
-// ---------- agents ----------
+/* agents */
 
-/* The alert wears the tool's own mark, so a glance says which agent is
-   talking before the words are read. */
 const AGENT_KEYS: Record<string, string> = {
   "claude code": "claude-code",
   claude: "claude-code",
@@ -2249,11 +2003,8 @@ const AI_LOGOS: Record<string, GlyphName> = {
   opencode: "opencode",
   codex: "codex",
   cursor: "cursor",
-  copilot: "vscode",
+  copilot: "copilot",
   antigravity: "antigravity",
-  trae: "trae",
-  kiro: "kiro",
-  qoder: "qoder",
 };
 
 function agentMark(session: AgentSession): {
@@ -2265,15 +2016,11 @@ function agentMark(session: AgentSession): {
   return { id, glyph: AI_LOGOS[id] ?? "agents" };
 }
 
-/* Agents are a notification, not a page: the notch keeps the live sessions
-   only so a badge or a peek can describe them. */
 function updateAgentList(list: AgentSession[]): void {
   remoteAgents = list.filter((session) => session.status !== "idle");
   applyAgentList();
 }
 
-/* The built-in desktop agent is a local session: it has no hook process behind
-   it, so it is merged in front of the remote ones instead of replacing them. */
 function applyAgentList(): void {
   const merged = [...remoteAgents, ...(localAgentSession ? [localAgentSession] : [])];
   agents = merged
@@ -2287,8 +2034,6 @@ function applyAgentList(): void {
   syncAgentAura();
 }
 
-/* One local session is enough: the agent is a single loop, even when several
-   hook agents are also reporting. */
 function setLocalAgent(status: AgentStatus, action: string, message = ""): void {
   const now = Date.now();
   localAgentSession = {
@@ -2315,20 +2060,15 @@ function clearLocalAgent(): void {
   applyAgentList();
 }
 
-/* The glow is its own window; this is the only place that decides whether it
-   should be up and whose colour it wears. Waiting wins over working, because a
-   session that needs an answer is the one the user should be drawn back to. */
 let lastAuraSignal = "";
 
 function syncAgentAura(): void {
   if (!isTauri) return;
   const lead =
-    agents.find((session) => session.status === "waiting") ??
-    agents.find((session) => session.status === "working") ??
-    null;
-  // One colour for every agent: the base stop of the gradient picked in
-  // Settings. Claude, Codex and the built-in agent all wear the same one, so
-  // the glow can never disagree with the AI panel.
+    localAgentSession &&
+    (localAgentSession.status === "waiting" || localAgentSession.status === "working")
+      ? localAgentSession
+      : null;
   const accent = auraAccent(prefs);
   const active = Boolean(prefs.agentAura && lead);
   const signal = `${active ? 1 : 0}|${accent.color}|${lead?.status ?? "idle"}|${lead?.id ?? ""}`;
@@ -2352,36 +2092,52 @@ function dismissAgent(id: string): void {
 }
 
 function showAgentPeek(session: AgentSession, sticky: boolean): void {
-  // The row in Settings decides whether agent steps get the bar at all; a
-  // waiting card is the loudest one Piko owns, and it is still opt-out.
+  if (askAnswered && notch.classList.contains("is-agent-ask")) return;
+  if (agentApprovals.length > 0) {
+    showAgentAsk(agentApprovals[0]);
+    return;
+  }
   if (!hudAllows("agent")) return;
-  // A running OCR session owns the bar: its instruction is the one thing that
-  // may not be replaced while the user is still dragging a selection. An open
-  // AI panel owns it too — swapping it out and then dropping to idle is what
-  // made a running chat, and the desktop agent behind it, vanish on its own.
   if (mode === "open" || mode === "ocr" || mode === "ai") return;
   if (mode === "charge" && !sticky) return;
   const now = Date.now();
   if (!sticky && mode === "peek" && now - lastPeekAt < 1500) return;
   lastPeekAt = now;
+  clearAgentAsk();
   peekKind = "agent";
   peekSession = session;
   peekPage = 0;
+  peekHeight = NOTCH_PEEK[1];
+  notch.style.setProperty("--peek-h", "40px");
 
   const waiting = session.status === "waiting";
-  // The quiet line on top is the step the agent is on ("Read app.tsx 219
-  // lines"); the loud line below is the state, wearing the tool's own mark.
-  const step = (waiting
+  const action = waiting ? "Needs approval" : session.action || "Thinking";
+  let step = (waiting
     ? session.message || session.context
     : [session.context, session.detail].filter((part) => part.trim()).join(" ")
   ).trim();
-  const action = waiting ? "Needs approval" : session.action || "Thinking";
-  peekStep.textContent = step || session.agentName || "Agent";
+  if (!step || step.toLowerCase() === action.toLowerCase()) {
+    step = session.project || session.agentName || "Agent";
+  }
+  const nextStepText = step || session.agentName || "Agent";
+  if (
+    !sticky &&
+    mode === "peek" &&
+    peekKind === "agent" &&
+    peekSession?.id === session.id &&
+    peekStep.textContent === nextStepText &&
+    peekAction.textContent === action
+  ) {
+    window.clearTimeout(peekTimer);
+    peekTimer = window.setTimeout(() => {
+      if (mode === "peek" && !scrubbing) goIdle();
+    }, hudHold(5200));
+    return;
+  }
+  peekStep.textContent = nextStepText;
   peekStep.hidden = false;
   peekAction.textContent = action;
   peekActions.hidden = !waiting;
-  // Piko observes; it cannot answer a permission prompt. Say where the answer
-  // belongs instead of offering a button that only pretends to approve.
   peekHint.textContent = waiting ? `Answer in ${session.agentName || "the agent"}` : "";
   const mark = agentMark(session);
   const accent = auraAccent(prefs);
@@ -2402,9 +2158,6 @@ function showAgentPeek(session: AgentSession, sticky: boolean): void {
     stopPixelBlocks(peekLogo);
     peekLogo.innerHTML = icon(mark.glyph);
   }
-  // The bar takes the width of the line it carries: a two-word step stays as
-  // narrow as a collapsed notch, a long one widens far enough to stay whole.
-  // A waiting line also carries the hint and the Dismiss pill.
   const trailing = waiting
     ? Math.ceil(measureText(peekHint.textContent ?? "", `550 10px ${FONT_STACK}`)) +
       Math.ceil(measureText("Dismiss", `640 11.5px ${FONT_STACK}`)) +
@@ -2415,7 +2168,6 @@ function showAgentPeek(session: AgentSession, sticky: boolean): void {
   peekAgent.classList.toggle("is-waiting", waiting);
 
   peekMainline.classList.remove("is-changing");
-  // Force a reflow so the same animation can play again for a new step.
   void peekAction.offsetWidth;
   peekMainline.classList.add("is-changing");
 
@@ -2437,9 +2189,182 @@ function showAgentPeek(session: AgentSession, sticky: boolean): void {
   }
 }
 
-/* The HUD family: each event kind owns one row in Settings › HUD & popups, and
-   every function that can put a card on the screen asks here first — so a row
-   really does silence its own popup rather than only changing a default. */
+/* approvals */
+
+function askTitle(approval: AgentApproval): string {
+  const project = approval.project.trim();
+  return project ? `${project} needs permission` : approval.title || "Needs your approval";
+}
+
+function askSubText(approval: AgentApproval): string {
+  const more = agentApprovals.length - 1;
+  const sub = approval.agentName.trim();
+  return more > 0 ? `${sub} · +${more} more` : sub;
+}
+
+function showAgentAsk(approval: AgentApproval): void {
+  if (askAnswered) return;
+  if (mode === "open" || mode === "ocr" || mode === "ai") return;
+  if (askApprovalId === approval.id && !agentAsk.hidden && agentAsk.dataset.state === "asking") {
+    agentAskSub.textContent = askSubText(approval);
+    return;
+  }
+  askApprovalId = approval.id;
+  window.clearTimeout(waitingPeekTimer);
+  window.clearTimeout(peekTimer);
+  lastPeekAt = Date.now();
+  peekKind = "agent";
+  peekSession = null;
+  peekPage = 0;
+
+  agentAsk.dataset.state = "asking";
+  agentAsk.hidden = false;
+  agentAskActions.hidden = false;
+  agentAskAnswered.hidden = true;
+  agentAskAnswered.className = "agent-ask-answered";
+  const title = askTitle(approval);
+  agentAskTitle.textContent = title;
+  agentAskSub.textContent = askSubText(approval);
+  agentAskSub.hidden = !agentAskSub.textContent;
+  agentAskCode.textContent = approval.code || approval.detail || "";
+  agentAskCode.hidden = !agentAskCode.textContent;
+  agentAskMark.innerHTML = icon("exclamation");
+  agentAskBot.setForm("asking");
+  agentAskBot.setActive(true);
+  buildAskActions(approval);
+
+  peekStep.hidden = true;
+  peekMainline.hidden = true;
+  peekHint.hidden = true;
+  peekActions.hidden = true;
+  peekStep.textContent = "";
+  peekHint.textContent = "";
+  peekAgent.classList.remove("is-waiting");
+
+  const accent = auraAccent(prefs);
+  notch.style.setProperty("--agent-accent", accent.color);
+  notch.style.setProperty("--agent-accent-rgb", hexToRgbTriplet(accent.color));
+  notch.classList.add("is-agent-ask", "is-agent-lit");
+  setAiBotCursorPolling(true);
+  peekAgent.classList.add("is-ask");
+  fitAskSize(title, agentAskSub.textContent ?? "", agentAskCode.hidden ? "" : agentAskCode.textContent ?? "");
+  applyMode("peek");
+
+  peekAgent.hidden = false;
+  peekCharge.hidden = true;
+  peekDevice.hidden = true;
+  peekNote.hidden = true;
+  peekVolume.hidden = true;
+  peekSilent.hidden = true;
+  peekAgent.classList.remove("bump");
+  void peekAgent.offsetWidth;
+  peekAgent.classList.add("bump");
+}
+
+function fitAskSize(title: string, sub: string, code: string): void {
+  const line = Math.max(
+    Math.ceil(measureText(title, `600 14px ${FONT_STACK}`)),
+    Math.ceil(measureText(sub, `450 12px ${FONT_STACK}`)),
+    Math.ceil(measureText(code, `450 12px ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace`)),
+  );
+  const pills =
+    Math.ceil(measureText("Deny", `640 11.5px ${FONT_STACK}`)) +
+    Math.ceil(measureText("Allow", `640 11.5px ${FONT_STACK}`)) +
+    Math.ceil(measureText("Always", `640 11.5px ${FONT_STACK}`)) +
+    3 * 24 +
+    16;
+  const width = Math.round(
+    Math.min(PEEK_MAX_W, Math.max(400, Math.max(line, pills) + 46 + 12 + 32)),
+  );
+  const height = code ? 138 : 108;
+  peekWidth = width;
+  peekHeight = height;
+  notch.style.setProperty("--peek-w", `${width}px`);
+  notch.style.setProperty("--peek-h", `${height}px`);
+}
+
+function buildAskActions(approval: AgentApproval): void {
+  agentAskActions.replaceChildren();
+  const make = (label: string, decision: "allow" | "deny" | "always", primary = false): HTMLButtonElement => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `agent-btn${primary ? " is-primary" : ""}`;
+    button.textContent = label;
+    button.addEventListener("click", (event) => {
+      event.stopPropagation();
+      answerApproval(approval, decision);
+    });
+    return button;
+  };
+  agentAskActions.append(
+    make("Deny", "deny"),
+    make("Allow", "allow"),
+    make("Always", "always", true),
+  );
+}
+
+function answerApproval(approval: AgentApproval, decision: "allow" | "deny" | "always"): void {
+  if (askAnswered) return;
+  askAnswered = true;
+  const denied = decision === "deny";
+  agentAsk.dataset.state = denied ? "denied" : "allowed";
+  agentAskActions.hidden = true;
+  agentAskAnswered.hidden = false;
+  agentAskAnswered.className = `agent-ask-answered ${denied ? "is-denied" : "is-allowed"}`;
+  agentAskAnsweredMark.innerHTML = icon(denied ? "close" : "check");
+  agentAskAnsweredText.textContent = denied ? "Declined" : decision === "always" ? "Always allowed" : "Allowed";
+  agentAskMark.innerHTML = icon(denied ? "close" : "check");
+  agentAskBot.setForm(denied ? "listening" : "success");
+  agentApprovals = agentApprovals.filter((item) => item.id !== approval.id);
+  if (isTauri) {
+    void invoke("agent_approval_answer", { id: approval.id, decision }).catch(() => {});
+  }
+  window.clearTimeout(askTimer);
+  askTimer = window.setTimeout(() => {
+    askAnswered = false;
+    const next = agentApprovals[0];
+    if (next) {
+      showAgentAsk(next);
+      return;
+    }
+    if (mode === "peek" && peekKind === "agent") goIdle();
+  }, 900);
+}
+
+function clearAgentAsk(): void {
+  if (!notch.classList.contains("is-agent-ask")) return;
+  window.clearTimeout(askTimer);
+  window.clearTimeout(waitingPeekTimer);
+  askApprovalId = "";
+  agentAskBot.setActive(false);
+  notch.classList.remove("is-agent-ask", "is-agent-lit");
+  setAiBotCursorPolling(mode === "ai");
+  peekAgent.classList.remove("is-ask");
+  agentAsk.hidden = true;
+  agentAskActions.hidden = false;
+  agentAskAnswered.hidden = true;
+  agentAsk.dataset.state = "asking";
+  agentAskMark.innerHTML = "!";
+  peekStep.hidden = false;
+  peekMainline.hidden = false;
+  peekHint.hidden = false;
+  peekActions.hidden = true;
+  peekHeight = NOTCH_PEEK[1];
+  notch.style.setProperty("--peek-h", "40px");
+}
+
+function setAgentApprovals(list: AgentApproval[]): void {
+  agentApprovals = Array.isArray(list) ? list : [];
+  if (askAnswered) return;
+  if (agentApprovals.length > 0) {
+    if (mode !== "open" && mode !== "ocr" && mode !== "ai") showAgentAsk(agentApprovals[0]);
+    return;
+  }
+  if (mode === "peek" && peekKind === "agent" && notch.classList.contains("is-agent-ask")) {
+    goIdle();
+  }
+}
+
 function hudAllows(kind: "volume" | "brightness" | "charge" | "device" | "agent"): boolean {
   if (kind === "volume") return prefs.hudVolume;
   if (kind === "brightness") return prefs.hudBrightness;
@@ -2448,17 +2373,10 @@ function hudAllows(kind: "volume" | "brightness" | "charge" | "device" | "agent"
   return prefs.hudAgent;
 }
 
-/* Every popup keeps its own pace — the level rail is quick, the agent card
-   lingers — and hudDuration scales them together. 4 is the shipped default,
-   which makes the multiplier 1 and a fresh install behave exactly as it did
-   before the setting existed. */
 function hudHold(baseMs: number): number {
   return Math.max(400, Math.round((baseMs * prefs.hudDuration) / 4));
 }
 
-/* One card for both battery events. Plugging in shows the cell with the bolt;
-   crossing 20% shows the very same card, the cell drained down to a red sliver,
-   with an exclamation where the bolt would be. Same shape, different news. */
 function showBatteryPeek(low: boolean): void {
   if (mode !== "idle" && mode !== "charge" && mode !== "note") return;
   if (!hudAllows("charge")) return;
@@ -2541,7 +2459,6 @@ function showDevicePeek(info: DeviceInfo): void {
 
 function showSilentPeek(silent: boolean): void {
   if (mode === "ocr" || mode === "ai") return;
-  // Ring/Silent is the volume family's other half: one row owns both cards.
   if (!hudAllows("volume")) return;
   peekKind = "silent";
   peekSession = null;
@@ -2577,10 +2494,6 @@ function showSilentPeek(silent: boolean): void {
   }, hudHold(2400));
 }
 
-/* A level change outside the panel gets the compact HUD: an icon, then the
-   value as a single filled rail. No number to read, no card to dismiss — the
-   same shape macOS shows, sized to the notch. Volume and brightness ride the
-   same rail, so the shell only ever knows one HUD. */
 function renderHudRail(kind: "volume" | "brightness", level: number): void {
   const value = Math.max(0, Math.min(1, level));
   volumeHudFill.style.width = `${(value * 100).toFixed(1)}%`;
@@ -2590,18 +2503,12 @@ function renderHudRail(kind: "volume" | "brightness", level: number): void {
 }
 
 function showRailPeek(kind: "volume" | "brightness", level: number): void {
-  // Never push a low-battery card or a waiting agent out of the way for a
-  // level nudge; those are the rarer, more important messages.
-  // An open AI panel is a conversation in progress: a volume key must not
-  // replace it and then go back to idle, taking the chat with it.
   if (mode === "open" || mode === "charge" || mode === "ocr" || mode === "ai") return;
   if (mode === "peek" && peekKind === "agent" && peekSession?.status === "waiting") return;
   peekKind = kind;
   peekSession = null;
   peekPage = 0;
   renderHudRail(kind, level);
-  // Holding a key fires this every few hundred milliseconds: once the
-  // HUD is up, only the rail and the timer need to change.
   if (mode !== "volume") {
     applyMode("volume");
     peekAgent.hidden = true;
@@ -2625,9 +2532,6 @@ function showVolumePeek(level: number): void {
   showRailPeek("volume", level);
 }
 
-/* Brightness changes come from the Windows keys or the Settings slider, and
-   neither tells Piko — the notch watches the WMI value and answers with the
-   rail, sun instead of speaker. */
 function showBrightnessPeek(level: number): void {
   if (!hudAllows("brightness")) return;
   showRailPeek("brightness", level);
@@ -2659,26 +2563,17 @@ function setDevice(info: DeviceInfo): void {
   }
 }
 
-// ---------- shelf ----------
+/* shelf */
 
-// Each item keeps its element between renders, so removing one card leaves the
-// others exactly where they were (no full-grid replay).
 const shelfNodes = new Map<string, HTMLDivElement>();
-// Dropped files are references, not shortcuts: clicking a card selects it, and
-// only a drag takes it back out. Nothing on the shelf can launch or navigate.
 const selectedShelf = new Set<string>();
 let lastShelfIndex = -1;
 let splashRaf = 0;
 let splashSignTimer = 0;
-// A card that is already in flight must not be rebuilt by the next backend
-// snapshot just because the store still lists it for another beat.
 const removingShelf = new Set<string>();
 const removingClips = new Set<string>();
-// A clear-all keeps its empty state hidden until the last card has landed.
 let shelfClearingUntil = 0;
 let clipClearingUntil = 0;
-// The bin must outlive the last card, otherwise clear-all throws everything at
-// a target that already vanished halfway through the stagger.
 let shelfBinVisibleUntil = 0;
 let clipBinVisibleUntil = 0;
 let shelfBinTimer = 0;
@@ -2706,8 +2601,6 @@ function snapshotCards(container: HTMLElement): Map<Element, DOMRect> {
   );
 }
 
-// FLIP: after a card leaves, the survivors slide from where they were to
-// where they now are instead of snapping one slot to the left.
 function settleCards(container: HTMLElement, before: Map<Element, DOMRect>): void {
   for (const child of [...container.children] as HTMLElement[]) {
     const first = before.get(child);
@@ -2717,8 +2610,6 @@ function settleCards(container: HTMLElement, before: Map<Element, DOMRect>): voi
     const dy = first.top - last.top;
     if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) continue;
     gsap.killTweensOf(child);
-    // The card's own hover transition would interpolate every FLIP frame,
-    // delaying the slide and making the row look like it lags behind.
     child.classList.add("is-settling");
     gsap.fromTo(
       child,
@@ -2742,18 +2633,12 @@ function shelfItemSize(item: ShelfItem): string {
   return item.size > 0 ? formatFileSize(item.size) : "";
 }
 
-/* Horizontal trays are wheel-scrolled instead of using a scrollbar. The wheel
-   glides instead of jumping a hundred pixels a notch. Only the clipboard tray
-   keeps a soft edge; the file tray has no mask, because fading it also faded
-   the file names and pictures at the edges. */
 const trayGlides = new WeakMap<HTMLElement, { target: number; raf: number; last: number }>();
 
 function updateTrayFade(tray: HTMLElement): void {
   const max = Math.max(0, tray.scrollWidth - tray.clientWidth);
   const left = tray.scrollLeft > 4 ? "18px" : "0px";
   const right = max - tray.scrollLeft > 4 ? "18px" : "0px";
-  // The glide calls this every frame; only touch the mask when an edge
-  // actually appears or disappears, not on every pixel of the scroll.
   if (tray.style.getPropertyValue("--fade-l") !== left) {
     tray.style.setProperty("--fade-l", left);
   }
@@ -2774,9 +2659,6 @@ function glideTray(tray: HTMLElement, delta: number): void {
   if (state.raf) return;
   state.last = performance.now();
   const step = (now: number): void => {
-    // Time-based easing, not "24% of the remainder per frame": on a 120Hz
-    // panel the old code moved twice as fast as on 60Hz, which read as a
-    // stepped, rubbery scroll. This keeps the same speed at any refresh rate.
     const dt = Math.min(64, Math.max(1, now - state!.last));
     state!.last = now;
     const distance = state!.target - tray.scrollLeft;
@@ -2800,9 +2682,6 @@ function bindTray(tray: HTMLElement): void {
   }
 }
 
-/* Bring a card into the tray's window the moment it exists. The tray scrolls
-   by hand with a timed glide, so an interrupted glide is stopped here instead
-   of dragging the card back out of view on the next frame. */
 function revealTrayCard(tray: HTMLElement, node: HTMLElement): void {
   const glide = trayGlides.get(tray);
   if (glide) {
@@ -2817,9 +2696,6 @@ function revealTrayCard(tray: HTMLElement, node: HTMLElement): void {
   updateTrayFade(tray);
 }
 
-// The same formats the backend decodes into pixels. While one of these is
-// waiting for its preview, the tile stays quiet instead of showing a JPEG badge
-// that is about to be replaced by the picture.
 const IMAGE_EXTS = /^(jpe?g|png|gif|webp|bmp|ico)$/i;
 
 function paintShelfItem(node: HTMLDivElement, item: ShelfItem): void {
@@ -2842,10 +2718,6 @@ function paintShelfItem(node: HTMLDivElement, item: ShelfItem): void {
   tile.style.removeProperty("--thumb");
   tile.replaceChildren();
   if (item.thumbnail) {
-    // The picture lands a beat after the card itself when a document preview
-    // is slow, so it cross-fades in instead of popping onto an icon. A card
-    // that already has its art when it is built (images arrive ready) just
-    // appears with the photo: no fade, no second beat.
     const wasEmpty = !tile.dataset.art;
     if (isImageThumb) {
       tile.style.backgroundImage = `url("${item.thumbnail}")`;
@@ -2870,14 +2742,9 @@ function paintShelfItem(node: HTMLDivElement, item: ShelfItem): void {
     delete tile.dataset.art;
     tile.innerHTML = icon("folder");
   } else if (IMAGE_EXTS.test(item.ext)) {
-    // The card is already on the shelf while the picture is decoded. A type
-    // badge swapping to the photo later reads as a broken image, so leave the
-    // tile as a soft empty plate until the real pixels arrive.
     delete tile.dataset.art;
     tile.classList.add("is-pending");
   } else {
-    // No artwork available: a drawn document with its extension, never raw
-    // text sitting in the middle of the tray.
     delete tile.dataset.art;
     const glyph = document.createElement("span");
     glyph.className = "shelf-fileglyph";
@@ -2891,8 +2758,6 @@ function paintShelfItem(node: HTMLDivElement, item: ShelfItem): void {
   size.textContent = shelfItemSize(item);
 }
 
-// The footer is the only instruction the shelf gives: how many cards are there,
-// how many are picked, and what a drag will do.
 function syncShelfFoot(): void {
   const count = shelf.length;
   const chosen = selectedShelf.size;
@@ -2912,8 +2777,6 @@ function syncShelfFoot(): void {
   syncShelfSelect();
 }
 
-// The top-left shortcut mirrors Explorer's Select all. It reads "Clear" once
-// every card is selected, so the same button can undo the selection.
 function syncShelfSelect(): void {
   const all = shelf.length > 0 && selectedShelf.size === shelf.length;
   const clearing = shelf.length === 0 && performance.now() < shelfClearingUntil;
@@ -2959,9 +2822,6 @@ function selectShelfItem(path: string, event: MouseEvent | KeyboardEvent): void 
   syncShelfSelect();
 }
 
-// The circle behaves like a checkbox, not like a file icon: every click adds or
-// removes that one file and leaves the rest alone. Picking two of three should
-// not require holding Ctrl.
 function toggleShelfCheck(path: string, event: MouseEvent): void {
   const index = shelf.findIndex((item) => item.path === path);
   if (index < 0) return;
@@ -3000,9 +2860,6 @@ function dragPathsFor(item: ShelfItem): string[] {
   return [item.path];
 }
 
-// A drag that really landed takes its cards with it: the shelf is a set of
-// references, so once the file is back out in Explorer the tray no longer needs
-// to hold it. The survivors slide over instead of leaving a hole.
 function takeShelfOut(paths: string[]): void {
   if (paths.length === 0) return;
   const before = snapshotCards(shelfGrid);
@@ -3041,11 +2898,6 @@ function removeSelectedShelf(): void {
   syncShelfFoot();
 }
 
-// A card is thrown at the bin: an arc that rises first and drops into it, while
-// the card morphs into a small round puck. The clone is mounted inside the
-// shell's own surface, not on <body>: a clear-all used to fling eight cards out
-// past the notch edge and into the desktop. The surface clips the flight to the
-// rounded shell, so every card stays inside Piko.
 type Flight = { delay?: number; bump?: boolean; onDone: () => void };
 
 function bumpTrash(bin: HTMLElement): void {
@@ -3059,7 +2911,6 @@ function bumpTrash(bin: HTMLElement): void {
       duration: 0.16,
       yoyo: true,
       repeat: 1,
-      // sine starts and ends with zero velocity, so the can does not snap
       ease: "sine.inOut",
       transformOrigin: "50% 62%",
       onComplete: () => gsap.set(bin, { clearProps: "transform" }),
@@ -3102,13 +2953,8 @@ function flyToTrash(source: HTMLElement, bin: HTMLElement, flight: Flight): void
   clone.style.pointerEvents = "none";
   surface.appendChild(clone);
 
-  // The arc starts and ends on the two centres, so the puck lands exactly on
-  // the bin no matter where the card sat in the grid.
   const dx = target.left + target.width / 2 - (start.left + start.width / 2);
   const dy = target.top + target.height / 2 - (start.top + start.height / 2);
-  // Keep the arc inside the 210px shell. The old 130px lift started at y=55
-  // and crossed y=0, so the card vanished out the top of the window for most
-  // of the flight; the bin never appeared to catch it.
   const lift = Math.max(16, Math.min(42, Math.abs(dx) * 0.16 + 18));
   const path = [
     { x: 0, y: 0 },
@@ -3130,8 +2976,6 @@ function flyToTrash(source: HTMLElement, bin: HTMLElement, flight: Flight): void
     delay: flight.delay ?? 0,
     onComplete: finish,
   });
-  // A backgrounded webview can throttle rAF past the flight; never leave a
-  // clone on the page (or a grid cell hidden) because the ticker slept.
   fallback = window.setTimeout(finish, (flight.delay ?? 0) * 1000 + 950);
   timeline.to(
     clone,
@@ -3145,7 +2989,6 @@ function flyToTrash(source: HTMLElement, bin: HTMLElement, flight: Flight): void
     0,
   );
   timeline.to(clone, { opacity: 0, scale: 0.12, duration: 0.16, ease: "power2.in" }, 0.5);
-  // Clear-all throws a whole row: one bin reaction, not one per card.
   if (flight.bump !== false) timeline.call(() => bumpTrash(bin), undefined, 0.58);
 }
 
@@ -3155,8 +2998,6 @@ function scheduleShelfEmptyFade(flyMs: number): void {
   shelfCount.classList.remove("is-clearing-out");
   shelfClear.classList.remove("is-clearing-out");
   keepShelfBin(flyMs + fadeMs + 60);
-  // Hold Select All, footer meta, and the drop-zone copy until the last card
-  // lands, then blur-fade them out together before showing the empty state.
   shelfClearingUntil = performance.now() + flyMs + fadeMs;
   renderShelf();
   window.setTimeout(() => {
@@ -3186,8 +3027,6 @@ function leaveShelfItem(node: HTMLDivElement, path: string): void {
       if (shelfNodes.get(path) === node) shelfNodes.delete(path);
     },
   });
-  // The clone is already in the air; freeing the cell now lets the neighbours
-  // slide over while the puck travels, instead of waiting and then snapping.
   node.remove();
   if (shelfNodes.get(path) === node) shelfNodes.delete(path);
   shelf = shelf.filter((entry) => entry.path !== path);
@@ -3199,8 +3038,6 @@ function leaveShelfItem(node: HTMLDivElement, path: string): void {
     syncShelfFoot();
     updateTrayFade(shelfGrid);
   }
-  // Remove it in the store right away instead of waiting for the flight. A
-  // delayed call could delete a file that was dropped again during the beat.
   if (isTauri) void invoke("shelf_remove", { path }).catch(() => {});
   else {
     removingShelf.delete(path);
@@ -3213,9 +3050,6 @@ function buildShelfItem(item: ShelfItem): HTMLDivElement {
   node.className = "shelf-item";
   node.dataset.path = item.path;
 
-  // The select circle and the remove cross belong to the 66px tile, not to the
-  // wider grid slot. Anchoring them to the slot pushed the cross to the far
-  // right of the card, away from the picture it removes.
   const thumb = document.createElement("div");
   thumb.className = "shelf-thumb";
 
@@ -3235,9 +3069,6 @@ function buildShelfItem(item: ShelfItem): HTMLDivElement {
     leaveShelfItem(node, item.path);
   });
 
-  // Select is its own target, like the checkbox Explorer draws on a file. The
-  // card body no longer toggles selection by accident: clicking a file used to
-  // pick it, which fought with dragging and made the whole tray feel clicky.
   const check = document.createElement("button");
   check.className = "shelf-check";
   check.type = "button";
@@ -3255,8 +3086,6 @@ function buildShelfItem(item: ShelfItem): HTMLDivElement {
   node.setAttribute("role", "option");
   node.setAttribute("aria-selected", "false");
 
-  // A card is a reference, not a shortcut: a real drag takes it back out.
-  // Pointer-down only arms that drag; picking is the circle's job.
   let armed = false;
   let fromX = 0;
   let fromY = 0;
@@ -3278,8 +3107,6 @@ function buildShelfItem(item: ShelfItem): HTMLDivElement {
     const paths = dragPathsFor(item);
     void invoke<boolean>("shelf_drag_out", { paths })
       .then((dropped) => {
-        // Cancel (Esc, drop on nothing) leaves the card where it was. A real
-        // drop moves it out of the tray, which is what "take it back" means.
         if (dropped) takeShelfOut(paths);
       })
       .catch(() => {});
@@ -3290,9 +3117,6 @@ function buildShelfItem(item: ShelfItem): HTMLDivElement {
   node.addEventListener("pointerup", dropPointer);
   node.addEventListener("pointercancel", dropPointer);
 
-  // Keyboard selection: focusing a card must never overwrite a Ctrl-click
-  // selection (the browser fires focus after pointerdown), so selection only
-  // happens on an explicit Enter/Space press.
   node.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" && event.key !== " ") return;
     event.preventDefault();
@@ -3302,9 +3126,6 @@ function buildShelfItem(item: ShelfItem): HTMLDivElement {
   return node;
 }
 
-// Clear: every tile is thrown at the bin, staggered so they leave one by one.
-// The card nearest the bin goes first and the row cascades away from it, so no
-// puck has to cross a card that is still sitting in the tray.
 function throwShelfAway(): void {
   selectedShelf.clear();
   lastShelfIndex = -1;
@@ -3337,16 +3158,11 @@ function throwShelfAway(): void {
 }
 
 function renderShelf(): void {
-  // The shell keeps its own blue shelf gradient: a dropped thumbnail colours
-  // its own tile, never the whole notch.
-  // While a clear-all flight is still landing, the empty tray must not flash
-  // under the cards. The flag also survives the backend's empty snapshot.
   const clearing = shelf.length === 0 && performance.now() < shelfClearingUntil;
   shelfDrop.classList.toggle("has-items", shelf.length > 0 || clearing);
   shelfEmpty.classList.toggle("is-hidden", shelf.length > 0 || clearing);
   shelfGrid.style.display = shelf.length > 0 ? "flex" : "none";
 
-  // A card can leave through the tray, the bin, or the backend snapshot.
   const living = new Set(shelf.map((item) => item.path));
   for (const path of [...selectedShelf]) {
     if (!living.has(path)) selectedShelf.delete(path);
@@ -3354,7 +3170,6 @@ function renderShelf(): void {
 
   const wanted = new Set(shelf.map((item) => item.path));
   for (const [path, node] of [...shelfNodes]) {
-    // a card mid-throw keeps flying; it removes itself when the arc ends
     const flying = node.classList.contains("is-leaving") || node.classList.contains("is-away");
     if (!wanted.has(path) && !flying) {
       node.remove();
@@ -3362,17 +3177,12 @@ function renderShelf(): void {
     }
   }
 
-  // A wholesale fill (boot, restoring a persisted shelf) is not an arrival:
-  // only a card that joins a tray already in use gets pulled into view.
   const coldLoad = shelfNodes.size === 0;
   let landed: HTMLDivElement | null = null;
   shelf.forEach((item, index) => {
     if (removingShelf.has(item.path)) return;
     let node = shelfNodes.get(item.path);
     if (!node) {
-      // A dropped file is placed, not thrown: it appears in its slot on the
-      // frame the snapshot lands. The old fall-in entrance read as the file
-      // animating on its own after it had already been put down.
       node = buildShelfItem(item);
       shelfNodes.set(item.path, node);
       landed = node;
@@ -3387,29 +3197,17 @@ function renderShelf(): void {
   });
   syncShelfFoot();
   updateTrayFade(shelfGrid);
-  // A card appended past the fifth slot lands outside the tray's window, and a
-  // file you cannot see is a file that "never appeared".
   if (landed && !coldLoad) revealTrayCard(shelfGrid, landed);
 }
 
 function setShelf(items: ShelfItem[]): void {
   for (const path of [...removingShelf]) {
-    // A stale snapshot may still list a card that is flying to the bin; keep
-    // suppressing that one. The drop event clears it for a genuine re-drop.
     if (!items.some((item) => item.path === path)) removingShelf.delete(path);
   }
   shelf = items;
   renderShelf();
 }
 
-// A drop is a real water surface now. The 2D version painted a radial
-// gradient: a hoop of constant thickness, alpha only, which reads as a neon
-// circle because none of its pixels carry a slope. This path shades a wave
-// field in WebGL instead — every fragment gets a height and a normal from the
-// travelling crests and is lit like a liquid (specular sheen, a thin leading
-// meniscus, energy spreading as the ring widens), so the ring catches light
-// the way a drop on glass does. The 2D ring stays as the fallback for a
-// machine without WebGL.
 type SplashGL = {
   gl: WebGLRenderingContext;
   program: WebGLProgram;
@@ -3428,8 +3226,6 @@ void main() {
   gl_Position = vec4(aPos, 0.0, 1.0);
 }`;
 
-// FREQ is the ripple wavelength in units of the packet width: high enough that
-// a crest reads as water, low enough that it survives at 1x scaling.
 const SPLASH_FRAG = `
 precision mediump float;
 varying vec2 vUv;
@@ -3559,8 +3355,6 @@ function createSplashGL(canvas: HTMLCanvasElement): SplashGL | null {
   };
 }
 
-// The 2D fallback: one crest at a real radius every frame, band thin all the
-// way out, so an old WebView still shows a wave instead of nothing.
 const splashEase = (value: number): number => {
   const c = Math.max(0, Math.min(1, value));
   return c * c * (3 - 2 * c);
@@ -3571,23 +3365,10 @@ function paintSplash(t: number, x: number, y: number, width: number, height: num
   const ctx = splashCtx;
   ctx.clearRect(0, 0, width, height);
 
-  // One water ring, nothing under it. The old version also painted a radial
-  // "pool" at the centre, which is the soft blob that looked like a smudge; a
-  // splash is a crest travelling outward, not a glowing dot. The ring now has
-  // enough runway to leave the shelf on every side, and its crest is a wide,
-  // low-opacity gradient instead of a hard 14px line, so the wave reads as
-  // water rather than a neon circle.
-  // Reach the farthest edge from the drop point, not the diagonal: a wave
-  // should still be visible when it touches the rim, then die there. The old
-  // radius stopped at 136px, which read as a small hoop in the middle.
   const reach = Math.hypot(Math.max(x, width - x), Math.max(y, height - y)) + 16;
-  // A wave leaves fast and gives way to the surface: a mild ease-out, not the
-  // hard cubic that carried the crest past the rim in the first third of the
-  // animation, which read as a flash instead of a travelling ring.
   const q = 1 - Math.pow(1 - Math.min(1, t), 1.35);
   const radius = 12 + reach * q;
   const intro = t < 0.12 ? splashEase(t / 0.12) : 1;
-  // Hold full visibility across the shelf and only fade once the crest reaches the edge.
   const fade = 1 - splashEase(Math.max(0, (t - 0.78) / 0.22));
   const alpha = 0.34 * fade * intro;
   if (alpha > 0.002) {
@@ -3613,8 +3394,6 @@ function paintSplash(t: number, x: number, y: number, width: number, height: num
   }
 }
 
-// The ripple starts where the file actually landed: both axes, not just x.
-// If the drop point is unknown it falls back to the water line at the floor.
 function splashShelf(physX?: number, physY?: number): void {
   if (!splashGL && !splashGLBlocked) {
     splashGL = createSplashGL(splashCanvas);
@@ -3625,8 +3404,6 @@ function splashShelf(physX?: number, physY?: number): void {
   const rect = shelfWater.getBoundingClientRect();
   if (rect.width < 4 || rect.height < 4) return;
   const scale = Math.min(2, window.devicePixelRatio || 1);
-  // Clamp, never replace with the centre: a drop in a corner still splashes in
-  // that corner instead of jumping back to the middle of the shelf.
   const rawX = (physX ?? Number.NaN) / scale - rect.left;
   const rawY = (physY ?? Number.NaN) / scale - rect.top;
   const x = Number.isFinite(rawX)
@@ -3636,8 +3413,6 @@ function splashShelf(physX?: number, physY?: number): void {
     ? Math.max(6, Math.min(rect.height - 6, rawY))
     : rect.height - 16;
 
-  // Backing store in device pixels, shading in CSS pixels: the crest stays
-  // crisp on every display scale.
   const width = Math.round(rect.width);
   const height = Math.round(rect.height);
   const gl = splashGL;
@@ -3654,7 +3429,6 @@ function splashShelf(physX?: number, physY?: number): void {
   cancelAnimationFrame(splashRaf);
   const startedAt = performance.now();
   const duration = 1300;
-  // Travel all the way to the farthest corner/edge from the drop point before fading.
   const reach = Math.hypot(Math.max(x, width - x), Math.max(y, height - y)) + 16;
   const frame = (now: number): void => {
     const t = Math.min(1, (now - startedAt) / duration);
@@ -3662,7 +3436,6 @@ function splashShelf(physX?: number, physY?: number): void {
       const g = gl.gl;
       g.clear(g.COLOR_BUFFER_BIT);
       g.uniform2f(gl.uRes, width, height);
-      // GL's y axis points up; the drop point arrives from the top.
       g.uniform2f(gl.uCenter, x, height - y);
       g.uniform1f(gl.uTime, t);
       g.uniform1f(gl.uReach, reach);
@@ -3680,36 +3453,18 @@ function splashShelf(physX?: number, physY?: number): void {
   };
   splashRaf = requestAnimationFrame(frame);
 
-  // The colour is part of the landing, not of the drag. If the class is
-  // already on, keep it: removing it would flash the glow off between two
-  // quick drops. The CSS transition supplies the late, slow rise.
   if (!notch.classList.contains("is-shelf-splash")) {
     notch.classList.add("is-shelf-splash");
   }
-  // No settle-bounce on the shell. The old scaleY dip (about 11px, then a
-  // rebound through the whole shell) threw the freshly landed card up and down
-  // with everything else, which read as the file bouncing instead of landing.
-  // The ripple and the colour are the landing now.
   window.clearTimeout(splashSignTimer);
-  // Hold the colour through the whole ripple (the wave now runs 1.85s), then
-  // let it fade on its own — the glow must never leave before the water does.
   splashSignTimer = window.setTimeout(() => notch.classList.remove("is-shelf-splash"), 2200);
 }
 
-/* ---------- rim light ---------- */
+/* rim light */
 
-/* The light along the notch's bottom edge. A 1px line alone read as a stray
-   border, so the line is drawn on top of a soft bloom of the same colour: the
-   edge stays crisp while the light has somewhere to fall off. It is painted
-   here rather than in CSS because the colours flow with the notch's palette
-   (AI glow, song tide, alerts) and CSS cannot bend a gradient around the
-   rounded corners. */
 const rimEl = document.querySelector<HTMLDivElement>(".rim");
 const rimCanvas = rimEl?.querySelector<HTMLCanvasElement>(".rim-canvas") ?? null;
 const rimCtx = rimCanvas?.getContext("2d") ?? null;
-/* A 1x1 canvas is the cheapest colour parser: type the CSS colour in, read the
-   pixel back. Colours repeat every frame, so they are cached by their source
-   string. */
 const rimProbe = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
 const rimColorCache = new Map<string, [number, number, number]>();
 let rimRaf = 0;
@@ -3735,9 +3490,6 @@ function rimRgb(color: string): [number, number, number] {
   return rgb;
 }
 
-/* The notch resolves --rim-c1..3 itself: AI, song tide, OCR and alerts each
-   switch which palette those three names point at, so reading them here keeps
-   the light in step without a mode table. */
 function rimPalette(): [number, number, number][] {
   if (!rimEl) return [];
   const cs = getComputedStyle(rimEl);
@@ -3747,10 +3499,6 @@ function rimPalette(): [number, number, number][] {
   );
 }
 
-/* The palette is read from CSS every frame, so a mode change would repaint the
-   canvas in the new colour on that single frame: the light would jump hue while
-   only its opacity faded. These keep a colour of their own and ease it toward
-   the CSS one, so colour in and out run on the same curve as the fade. */
 let rimColors: [number, number, number][] = [];
 let rimColorsAt = 0;
 
@@ -3763,8 +3511,6 @@ function easedRimPalette(
     rimColorsAt = now;
     return rimColors;
   }
-  // 1 - e^(-dt * k) is frame-rate independent; k = 7 is ~90% of the way in
-  // 330ms, which is the same span the rim's opacity transition covers.
   const dt = Math.min(0.25, Math.max(0, (now - rimColorsAt) / 1000));
   rimColorsAt = now;
   const k = 1 - Math.exp(-dt * 7);
@@ -3782,11 +3528,6 @@ const mixRgb = (
   Math.round(a[2] + (b[2] - a[2]) * t),
 ];
 
-/* Isle's light, in canvas (example/isle-main/gnome-extension/src/glow.js
-   `paintRim`): three strokes inside the edge, each narrower than the last, a
-   haze that climbs from the bottom with two bright streaks passing each other,
-   and a crisp line on the edge itself. All of it sinks to nothing by the top
-   of the sides, so the shell stays black above the glow. */
 const RIM_STEPS = 3;
 const RIM_STOPS = 24;
 const RIM_FLOW_SPEED = 0.12;
@@ -3798,19 +3539,13 @@ const rimBump = (x: number, at: number, width: number): number => {
   return Math.exp(-(d * d) / (2 * width * width));
 };
 
-/* Where the two streaks are at `time` (s), as fractions of the width: one
-   going right, one left — `streakAt` in glow.js. */
 const rimStreakAt = (time: number): [number, number] => [
   (time * 0.11) % 1,
   1 - ((time * 0.075 + 0.4) % 1),
 ];
 
-/* The light is built on its own canvas so the rising mask can be applied to
-   the whole thing at once, then copied over in one draw. */
 let rimBuf: HTMLCanvasElement | null = null;
 
-/* A left-to-right gradient of the palette, flowing with `time`; `streak` sends
-   the two brighter streaks along it. */
 function rimFlow(
   ctx: CanvasRenderingContext2D,
   colors: [number, number, number][],
@@ -3831,7 +3566,6 @@ function rimFlow(
       colors[(index + 1) % colors.length],
       blend,
     );
-    // `work` is 0 here: the streaks keep the calm swell of an idle assistant.
     const swell = ends
       ? 0.62 + 0.55 * rimBump(x, ends[0], 0.09) + 0.4 * rimBump(x, ends[1], 0.13)
       : 1;
@@ -3845,9 +3579,6 @@ function rimFlow(
 
 function paintRimLight(now: number): void {
   if (!rimCtx || !rimCanvas || !rimEl) return;
-  // Draw at the rim's live layout size so corners and strokes stay 1:1 with
-  // `.surface` throughout every expand/collapse frame instead of stretching a
-  // target-sized bitmap across a mid-flight box.
   const w = Math.round(rimEl.clientWidth);
   const h = Math.round(rimEl.clientHeight);
   if (w < 8 || h < 8) return;
@@ -3867,7 +3598,6 @@ function paintRimLight(now: number): void {
   const colors = easedRimPalette(rimPalette(), now);
   if (!buf || !light || colors.length < 3) return;
 
-  // A still light when motion is reduced: same drawing, no drift.
   const t = prefs.reduceMotion ? 0 : now / 1000;
   const strength = Math.min(
     1,
@@ -3876,12 +3606,6 @@ function paintRimLight(now: number): void {
       Number.parseFloat(getComputedStyle(rimEl).getPropertyValue("--rim-strength")) || 1,
     ),
   );
-  // glow.js `rim()`: the strokes, the haze's depth and the edge line. Isle's
-  // card is wide and tall; on a 46px bar the same 22–38px strokes would cover
-  // the whole shell, so they are scaled down to keep the light a rim, not a
-  // wash. The crisp line keeps its Isle weight. `--rim-haze` lets a card that
-  // is meant to be read (assistant, command list, translate) keep the rim
-  // while the rising haze shrinks to the collapsed bar's thickness.
   const haze = Math.min(
     1.5,
     Math.max(0, Number.parseFloat(getComputedStyle(rimEl).getPropertyValue("--rim-haze")) || 1),
@@ -3895,8 +3619,6 @@ function paintRimLight(now: number): void {
   );
   const inset = 1.25;
 
-  // Up the left side, round the bottom corner, along the edge, up the right:
-  // the rising mask below is what stops it at the top.
   const traceSides = (): void => {
     light.beginPath();
     light.moveTo(inset, 0);
@@ -3911,8 +3633,6 @@ function paintRimLight(now: number): void {
   light.clearRect(0, 0, w, h);
   light.globalAlpha = 1;
 
-  // A haze along the bottom, deeper as the card is lit: the stripe, then a
-  // vertical fade of it, so it dissolves upwards instead of banding.
   if (rise > 1) {
     light.globalCompositeOperation = "source-over";
     light.fillStyle = rimFlow(
@@ -3937,7 +3657,6 @@ function paintRimLight(now: number): void {
   light.lineJoin = "round";
   light.globalAlpha = 1;
 
-  // Faint strokes, each narrower, so the edge glows softly inwards.
   light.strokeStyle = rimFlow(
     light,
     colors,
@@ -3952,7 +3671,6 @@ function paintRimLight(now: number): void {
     light.stroke();
   }
 
-  // A crisp line of light at the very edge.
   light.lineWidth = line;
   light.strokeStyle = rimFlow(
     light,
@@ -3965,7 +3683,6 @@ function paintRimLight(now: number): void {
   traceSides();
   light.stroke();
 
-  // Rising from the bottom: gone by the top of the sides.
   const mask = light.createLinearGradient(0, 0, 0, h);
   mask.addColorStop(0, "rgba(0, 0, 0, 0)");
   mask.addColorStop(RIM_RISE_KNEE, `rgba(0, 0, 0, ${RIM_RISE_AT_KNEE})`);
@@ -3982,14 +3699,10 @@ function paintRimLight(now: number): void {
 function startRimLight(): void {
   if (!rimCtx || !rimEl) return;
   if (typeof ResizeObserver !== "undefined") {
-    // The observer only marks the rim dirty: painting straight from the
-    // callback bypassed the 30fps budget below and did it once per resize
-    // event instead, which is every frame of a morph.
     new ResizeObserver(() => {
       rimDirty = true;
     }).observe(rimEl);
   }
-  // 30fps is plenty for a slow colour drift and leaves the main thread alone.
   const loop = (now: number): void => {
     rimRaf = requestAnimationFrame(loop);
     if (document.hidden) return;
@@ -4004,24 +3717,8 @@ function startRimLight(): void {
   window.addEventListener("beforeunload", () => cancelAnimationFrame(rimRaf));
 }
 
-/* The morph is a real damped spring, integrated frame by frame. Keyframe
-   segments (a 4-tween timeline) each start from zero velocity, so every join
-   stalls the box for a frame — that is the hitch that read as a glitch. Here
-   one continuous spring owns both axes: it accelerates, passes the mark once,
-   eases back and rests, with no seam anywhere. Scaling the shell would
-   re-rasterise the blurred sleeve on every frame, so the CSS transition is
-   stepped aside and the box itself is driven. Everything else — peek, charge,
-   device, the lyrics widening — keeps the plain CSS spring. */
 let springSettle = 0;
 let springFrame = 0;
-/* The shell box springs on the Motion Studies pairs, read straight from the
-   tokens in styles.css:
-     --spring-shell-w     180 19  width: leads, damped under critical
-     --spring-shell-h     125 15  height: deliberately softer
-                                  so it lands after the width
-     --spring-shell-soft  200 21  radius and shoulders
-   The earlier 380 24 read as a snap and 260 as a firm click; 180 lets the
-   gesture breathe, and 125 keeps the tall edge trailing behind it. */
 const SHELL_SPRING_FALLBACK: { w: SpringConfig; h: SpringConfig; soft: SpringConfig } = {
   w: { stiffness: 180, damping: 19 },
   h: { stiffness: 125, damping: 15 },
@@ -4042,8 +3739,6 @@ const MAX_SPRING_FRAME = 0.25;
 type SpringConfig = { stiffness: number; damping: number };
 type ShellBox = { w: number; h: number; r: number; s: number; sh: number };
 
-/* The shell as it is on screen right now. Captured *before* the mode flips,
-   so the springs start from the old geometry instead of the new target. */
 function shellBox(): ShellBox {
   const cs = getComputedStyle(notch);
   return {
@@ -4055,10 +3750,6 @@ function shellBox(): ShellBox {
   };
 }
 
-/* The shell where it is on screen right now — unless a spring is still flying.
-   Retargeting a live spring keeps its velocity, so a gesture that changes the
-   size twice (bar → card → command list) moves as one motion instead of
-   restarting from a standstill. */
 function shellBoxForSpring(): ShellBox | undefined {
   return notch.classList.contains("is-shell-springing") ? undefined : shellBox();
 }
@@ -4068,9 +3759,6 @@ class ShellSpring {
   target: number;
   velocity = 0;
   config: { stiffness: number; damping: number };
-  /* Rest thresholds are per spring: a box settles within a quarter pixel, an
-     opacity within a thousandth. Sharing the pixel values made an opacity
-     spring report "settled" the moment it started. */
   restDistance: number;
   restSpeed: number;
 
@@ -4138,8 +3826,6 @@ function springShell(from?: ShellBox): void {
   }
   gsap.killTweensOf(notch);
 
-  // Settings can switch the spring off: the shell then simply takes the new
-  // size from its own custom properties, with no glide to sit through.
   if (prefs.reduceMotion) {
     notch.classList.remove("is-shell-springing");
     notch.style.removeProperty("width");
@@ -4153,23 +3839,15 @@ function springShell(from?: ShellBox): void {
   }
 
   const cs = getComputedStyle(notch);
-  // The vars still name the mode's own size even while the box is animating,
-  // so they are the honest target — offsetWidth would be the box mid-flight.
   const toW = parseFloat(cs.getPropertyValue("--notch-w")) || NOTCH_IDLE[0];
   const toH = parseFloat(cs.getPropertyValue("--notch-h")) || NOTCH_IDLE[1];
   const toR = parseFloat(cs.getPropertyValue("--surface-r")) || 16;
   const toS = parseFloat(cs.getPropertyValue("--shoulder")) || 8;
   const toSH = parseFloat(cs.getPropertyValue("--shoulder-h")) || 14;
 
-  // Nothing to spring to. A tab switch asks for the box the shell already has,
-  // and running the animation anyway stamp-ed `is-shell-springing` on it, which
-  // freezes every transition inside the panel — that is what made a page slide
-  // look flat and its edges snap.
   if (!from && !notch.classList.contains("is-shell-springing")) {
     const box = shellBox();
     if (Math.abs(box.w - toW) < 0.5 && Math.abs(box.h - toH) < 0.5) {
-      // Nothing is animating, so no radius belongs inline either: a value left
-      // by an earlier flight would keep the card on that old rounding.
       notch.style.removeProperty("--surface-r");
       notch.style.removeProperty("--shoulder");
       notch.style.removeProperty("--shoulder-h");
@@ -4178,12 +3856,7 @@ function springShell(from?: ShellBox): void {
     }
   }
 
-  // "Fast" is the same spring with a shorter settle: stiffer, still damped
-  // under critical, so the shape of the motion never changes.
   const speed = prefs.animationSpeed === "fast" ? 1.8 : 1;
-  // Each axis keeps its own pair, scaled by the same speed. Width leads, the
-  // softer height lands after it, and the rounding rides the soft spring — so
-  // the shell widens, then grows, then settles its corners, as one gesture.
   const scaled = (pair: SpringConfig): SpringConfig => ({
     stiffness: pair.stiffness * speed,
     damping: pair.damping * Math.sqrt(speed),
@@ -4216,7 +3889,6 @@ function springShell(from?: ShellBox): void {
     shSpring.velocity = 0;
   }
 
-  // Setting target preserves current velocity if retargeted mid-flight!
   wSpring.setTarget(toW, wConfig);
   hSpring.setTarget(toH, hConfig);
   rSpring.setTarget(toR, softConfig);
@@ -4226,14 +3898,6 @@ function springShell(from?: ShellBox): void {
   let last = performance.now();
   notch.style.transition = "none";
   notch.classList.add("is-shell-springing");
-  // The panel stays in the picture while the shell grows around it. Hiding it
-  // until the box landed meant the box opened empty and the whole card then
-  // appeared at once — the reference clips its rows against the growing frame
-  // instead, so the rows are what you watch arrive.
-  // Paint the starting box in this same task. The new mode's size is already
-  // in the custom properties, so any frame painted before the first rAF showed
-  // the shell at its destination for a beat and then snapped back to the old
-  // size — the "sometimes it just jumps" seam on the tall AI card.
   notch.style.width = `${wSpring.value.toFixed(2)}px`;
   notch.style.height = `${hSpring.value.toFixed(2)}px`;
   notch.style.setProperty("--surface-r", `${rSpring.value.toFixed(2)}px`);
@@ -4284,12 +3948,6 @@ function springShell(from?: ShellBox): void {
   springFrame = requestAnimationFrame(step);
 }
 
-/* A class can change the shell's rounding without a new size — the minimal
-   pill is the one that does. Mid-flight the spring is still carrying the old
-   radius, so the corners stayed round for the whole glide and then snapped to
-   the new value on settle: that is the "sometimes the notch has a different
-   rounding" flicker. Re-aiming the radius axes keeps them on the same beat as
-   the box. */
 function retargetRadius(): void {
   if (!notch.classList.contains("is-shell-springing")) return;
   const cs = getComputedStyle(notch);
@@ -4304,15 +3962,7 @@ function retargetRadius(): void {
   shSpring.setTarget(parseFloat(cs.getPropertyValue("--shoulder-h")) || 14, config);
 }
 
-/* ---------- the rows inside the panel ----------
-
-   The box spring alone left the content looking switched on: the panel grew and
-the rows were simply there. Every visible block inside the open page now rides
-its own spring — lift, fade and a hair of scale — one --stagger after the one
-before it, and the same run plays in reverse when the notch closes, the way the
-reference menus drop their rows away. Only leaf-ish blocks are picked (a block
-with two or more children hands over to them), so a wrapper and the rows inside
-it never move twice. */
+/* the rows inside the panel */
 
 type RevealItem = {
   el: HTMLElement;
@@ -4330,8 +3980,6 @@ let revealFrame = 0;
 let revealItems: RevealItem[] = [];
 let revealStartedAt = 0;
 
-/* Clearing the inline values is what returns a block to its resting style; a
-   leftover transform would outrank every hover state in the stylesheet. */
 function clearReveal(): void {
   window.cancelAnimationFrame(revealFrame);
   revealFrame = 0;
@@ -4343,35 +3991,17 @@ function clearReveal(): void {
   revealItems = [];
 }
 
-function animatePageContent(opening: boolean): void {
+function animatePageContent(): void {
   clearReveal();
-  // One tab is one picture: the whole page arrives as a single surface instead
-  // of a queue of rows. Anything that moves in pieces reads as a list loading;
-  // Apple moves the panel's contents as one.
   const pageEl = document.querySelector<HTMLElement>(".page.is-active");
   if (!pageEl) return;
-  const blocks = [pageEl];
   if (prefs.reduceMotion) {
-    for (const el of blocks) {
-      el.style.removeProperty("opacity");
-      el.style.removeProperty("transform");
-      el.style.removeProperty("filter");
-    }
+    pageEl.style.removeProperty("opacity");
+    pageEl.style.removeProperty("transform");
+    pageEl.style.removeProperty("filter");
     return;
   }
-  const staggerBase =
-    parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--stagger")) || 45;
-  // Apple pages do not queue up like a long list: the wave stays short and
-  // tight, at most 240ms of spread, so the panel reads as one gesture with
-  // texture inside it instead of an assembly line.
-  const stagger =
-    blocks.length > 1
-      ? Math.max(16, Math.min(staggerBase, 240 / (blocks.length - 1)))
-      : staggerBase;
-  // The box leads, the content follows: the reference never starts its first
-  // row on the same frame as the container, or the whole thing reads as one
-  // flat scale instead of a panel unfolding.
-  const lead = opening ? 70 : 0;
+  const lead = 70;
   const speed = prefs.animationSpeed === "fast" ? 1.8 : 1;
   const settle = readSpringPair("--spring-settle", { stiffness: 320, damping: 22 });
   const fade = readSpringPair("--spring-fade", { stiffness: 460, damping: 42 });
@@ -4383,32 +4013,25 @@ function animatePageContent(opening: boolean): void {
   const sConfig = tuned(settle);
   const oConfig = tuned(fade);
   const bConfig = tuned(focus);
-  // The tab starts a touch small and completely out of focus, then expands and
-  // sharpens where it already sits. Nothing slides in from the bottom edge, and
-  // no row is left behind on a different beat.
   const fromScale = 0.94;
-  const outScale = 0.975;
   const maxBlur = 14;
 
-  revealItems = blocks.map((el, index) => {
-    const order = index;
-    if (opening) {
-      el.style.opacity = "0";
-      el.style.transform = `scale(${fromScale})`;
-      el.style.filter = `blur(${maxBlur}px)`;
-    }
-    return {
-      el,
-      s: new ShellSpring(opening ? fromScale : 1, sConfig, 0.0008, 0.003),
-      o: new ShellSpring(opening ? 0 : 1, oConfig, 0.004, 0.02),
-      b: new ShellSpring(opening ? maxBlur : 0, bConfig, 0.04, 0.25),
-      delay: lead + order * stagger,
-      targetS: opening ? 1 : outScale,
-      targetO: opening ? 1 : 0,
-      targetB: opening ? 0 : 6,
+  pageEl.style.opacity = "0";
+  pageEl.style.transform = `scale(${fromScale})`;
+  pageEl.style.filter = `blur(${maxBlur}px)`;
+  revealItems = [
+    {
+      el: pageEl,
+      s: new ShellSpring(fromScale, sConfig, 0.0008, 0.003),
+      o: new ShellSpring(0, oConfig, 0.004, 0.02),
+      b: new ShellSpring(maxBlur, bConfig, 0.04, 0.25),
+      delay: lead,
+      targetS: 1,
+      targetO: 1,
+      targetB: 0,
       armed: false,
-    };
-  });
+    },
+  ];
 
   revealStartedAt = performance.now();
   let last = revealStartedAt;
@@ -4433,9 +4056,6 @@ function animatePageContent(opening: boolean): void {
       const bDone = item.b.step(dt);
       item.el.style.transform = `scale(${item.s.value.toFixed(4)})`;
       item.el.style.opacity = Math.max(0, Math.min(1, item.o.value)).toFixed(3);
-      // The blur is its own, faster spring: the picture resolves inside the
-      // first ~120ms while the row is still settling, which is what makes it
-      // read as a focus pull rather than a fade with a soft edge.
       if (item.b.value > 0.2) item.el.style.filter = `blur(${item.b.value.toFixed(2)}px)`;
       else if (item.el.style.filter) item.el.style.removeProperty("filter");
       if (!sDone || !oDone || !bDone) done = false;
@@ -4449,9 +4069,6 @@ function animatePageContent(opening: boolean): void {
   revealFrame = requestAnimationFrame(step);
 }
 
-// Clipboard history: its own page, Win+V style — newest first, click a card
-// to put it back on the clipboard. Nodes are reused so deleting one card
-// leaves the rest alone.
 const clipNodes = new Map<string, HTMLDivElement>();
 
 function clipWhen(clip: ClipItem): string {
@@ -4484,7 +4101,6 @@ function buildClipNode(clip: ClipItem): HTMLDivElement {
   });
 
   node.append(body, when, remove);
-  // Clicking a card copies it back; a path is opened instead.
   node.addEventListener("click", () => {
     if (clip.isPath) {
       if (isTauri) void invoke("open_path", { path: clip.text }).catch(() => {});
@@ -4519,7 +4135,6 @@ function renderClips(): void {
 
   const wanted = new Set(clips.map((clip) => clip.id));
   for (const [id, node] of [...clipNodes]) {
-    // a card mid-throw keeps flying; it removes itself when the arc ends
     const flying = node.classList.contains("is-leaving") || node.classList.contains("is-away");
     if (!wanted.has(id) && !flying) {
       node.remove();
@@ -4555,7 +4170,6 @@ function setClips(items: ClipItem[]): void {
   renderClips();
 }
 
-// One card is thrown at the bin: it lifts, arcs over and shrinks into it.
 function throwClipToTrash(node: HTMLDivElement, id: string, bin: HTMLElement): void {
   if (node.classList.contains("is-away") || node.classList.contains("is-leaving")) return;
   const before = snapshotCards(clipList);
@@ -4580,8 +4194,6 @@ function throwClipToTrash(node: HTMLDivElement, id: string, bin: HTMLElement): v
   }, 220);
 }
 
-// Clear all: every card arcs into the bin, one after another. Same order as the
-// shelf: closest card first, so the row collapses away from the bin.
 function throwAllClipsToTrash(): void {
   const cards = [...clipNodes.entries()]
     .filter(
@@ -4603,8 +4215,6 @@ function throwAllClipsToTrash(): void {
   clipNodes.clear();
   clips = [];
   keepClipBin(1050);
-  // Same beat as the shelf: the empty-state copy waits for the flight to end,
-  // and the backend's empty snapshot cannot reveal it early.
   clipClearingUntil = performance.now() + 700 + cards.length * 45;
   renderClips();
   window.setTimeout(() => {
@@ -4614,7 +4224,7 @@ function throwAllClipsToTrash(): void {
   window.setTimeout(() => removingClips.clear(), 1250);
 }
 
-// ---------- notification centre ----------
+/* notification centre */
 
 type NoteTone = "info" | "low" | "calendar" | "reminder" | "meet";
 
@@ -4625,10 +4235,18 @@ type NoteItem = {
   body: string;
   at: number;
   tone: NoteTone;
+  icon?: string | null;
   action?: { label: string; url?: string; callback?: () => void };
 };
 
-type SystemNote = { id: string; app: string; title: string; body: string; at: number };
+type SystemNote = {
+  id: string;
+  app: string;
+  title: string;
+  body: string;
+  at: number;
+  icon?: string | null;
+};
 type SystemFeed = { available: boolean; status: string; items: SystemNote[] };
 
 const NOTE_CAP = 30;
@@ -4636,6 +4254,7 @@ const notes = new NotificationCenter<NoteItem>(NOTE_CAP);
 let notesOpen = false;
 let noteTimer = 0;
 let systemNoteStatus = "";
+let systemNotesSeeded = false;
 
 function noteClock(at: number): string {
   const seconds = Math.max(0, Math.round((Date.now() - at) / 1000));
@@ -4644,14 +4263,12 @@ function noteClock(at: number): string {
   return `${Math.round(seconds / 3600)}h`;
 }
 
-/* ---------- alert widths: the bar takes the shape of its own sentence ---------- */
+/* alert widths */
 
 const FONT_STACK = '"SF Pro", "Segoe UI", system-ui, sans-serif';
-// Alerts rest at the collapsed notch's own width and only grow when the
-// sentence needs the room, so a short toast still reads as the same bar.
 const PEEK_MIN_W = 220;
 const PEEK_MAX_W = 552;
-const NOTE_MAX_W = 520;
+const NOTE_MAX_W = 640;
 let peekWidth = 0;
 let noteWidth = 0;
 
@@ -4662,33 +4279,28 @@ function measureText(text: string, font: string): number {
   return measureContext.measureText(text).width;
 }
 
-/* An agent alert is a step line, a mark and a state, and maybe two buttons.
-   Its width is the wider line, never a fixed 496 that leaves a long step
-   clipped and a short one padded with empty black. */
 function fitPeekWidth(step: string, action: string, buttons: number, markWidth: number): void {
   const line = Math.max(
     Math.ceil(measureText(step, `520 11px ${FONT_STACK}`)),
     Math.ceil(measureText(action, `690 19px ${FONT_STACK}`)) + 26,
   );
-  // mark + gap 8 + shell padding 42 + slack 10
   const width = line + buttons + markWidth + 8 + 42 + 10;
   peekWidth = Math.round(Math.min(PEEK_MAX_W, Math.max(PEEK_MIN_W, width)));
   notch.style.setProperty("--peek-w", `${peekWidth}px`);
 }
 
-/* A note matches Isle's notification/event row: 32px badge + texts + optional action button. */
 function fitNoteWidth(title: string, sub: string, pct: string, hasAction = false): void {
-  const line = Math.ceil(
-    Math.max(
-      measureText(title, `650 13.5px ${FONT_STACK}`),
-      measureText(sub, `450 11.5px ${FONT_STACK}`),
-    ),
-  );
+  const titleW = Math.ceil(measureText(title, `650 13.5px ${FONT_STACK}`));
+  const subW = Math.ceil(measureText(sub, `450 11.5px ${FONT_STACK}`));
+  const line = Math.max(titleW, subW);
   const tail = pct ? Math.ceil(measureText(pct, `640 11px ${FONT_STACK}`)) + 10 : 0;
   const actionW = hasAction ? 78 : 0;
-  // badge 32 + gap 12 + line + tail + action + row padding 32 + slack 16
-  const width = 32 + 12 + line + tail + actionW + 32 + 16;
-  noteWidth = Math.round(Math.min(NOTE_MAX_W, Math.max(300, width)));
+  const rawWidth = 28 + 10 + line + tail + actionW + 24 + 10;
+  const maxW = Math.min(NOTE_MAX_W, Math.max(320, window.innerWidth - 40));
+  const multiline = rawWidth > maxW && subW > titleW;
+  notch.classList.toggle("is-multiline", multiline);
+  notch.style.setProperty("--note-h", multiline ? "54px" : "40px");
+  noteWidth = Math.round(Math.min(maxW, Math.max(idleWidth(), rawWidth)));
   notch.style.setProperty("--note-w", `${noteWidth}px`);
 }
 
@@ -4767,14 +4379,96 @@ function renderNoteHead(note: NoteItem | null, fresh = false): void {
       notch.classList.add("is-tone-low");
     }
 
-    if (tone === "meet" || tone === "calendar") {
-      noteGlyph.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg>`;
-    } else if (tone === "reminder") {
-      noteGlyph.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>`;
-    } else if (tone === "low") {
-      noteGlyph.innerHTML = icon("alert");
+    const noteBadge = noteGlyph.parentElement as HTMLElement | null;
+    const setGlyphFallback = () => {
+      noteBadge?.classList.remove("is-app");
+      noteBadge?.style.removeProperty("--note-app-bg");
+      noteGlyph.classList.remove("is-app");
+      if (tone === "meet" || tone === "calendar") {
+        noteGlyph.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg>`;
+      } else if (tone === "reminder") {
+        noteGlyph.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>`;
+      } else if (tone === "low") {
+        noteGlyph.innerHTML = icon("alert");
+      } else {
+        noteGlyph.innerHTML = icon("bell");
+      }
+    };
+
+    const appLower = note.app.toLowerCase();
+    const isScreenshot =
+      appLower.includes("snipping") ||
+      appLower.includes("screen sketch") ||
+      /screenshot copied|tangkap layar/i.test(`${note.title} ${note.body}`);
+    const brandBadge: { bg: string; svg: string } | null = isScreenshot
+      ? {
+          bg: "linear-gradient(180deg, #38bdf8, #0284c7)",
+          svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>',
+        }
+      : appLower.includes("discord")
+        ? {
+            bg: "linear-gradient(180deg, #6b78ff, #5865f2)",
+            svg: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994.021-.041.001-.09-.041-.106a13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.061 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.028zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z"/></svg>',
+          }
+        : appLower.includes("whatsapp")
+          ? {
+              bg: "linear-gradient(180deg, #32e275, #20b858)",
+              svg: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2zm5.6 14.1c-.2.7-1.3 1.2-1.9 1.3-.5.1-1.1.1-1.8-.1-.4-.1-1-.3-1.8-.7-3.1-1.3-5.1-4.5-5.3-4.7-.2-.2-1.3-1.7-1.3-3.2s.8-2.2 1.1-2.5c.3-.3.6-.4.8-.4h.6c.2 0 .4 0 .6.5.2.5.8 1.9.8 2 .1.1.1.3 0 .5-.1.2-.2.3-.3.5l-.5.5c-.1.2-.3.3-.1.6.2.3.7 1.2 1.6 2 1.1 1 2 1.3 2.3 1.5.3.1.5.1.7-.1.2-.2.8-.9 1-1.2.2-.3.4-.3.7-.2.3.1 1.7.8 2 .9.3.2.5.2.6.4.1.2.1.9-.2 1.6z"/></svg>',
+            }
+          : appLower.includes("telegram")
+            ? {
+                bg: "linear-gradient(180deg, #32b4f0, #229ed9)",
+                svg: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20.7 4.4L3.2 11.1c-1.2.5-1.2 1.2-.2 1.5l4.5 1.4 10.4-6.6c.5-.3.9-.1.6.2l-8.4 7.6-.3 4.6c.5 0 .7-.2 1-.5l2.3-2.2 4.7 3.5c.9.5 1.5.2 1.7-.8l3.1-14.5c.3-1.3-.5-1.9-1.9-1.3z"/></svg>',
+              }
+            : appLower.includes("youtube")
+              ? {
+                  bg: "linear-gradient(180deg, #ff3b3b, #d91b1b)",
+                  svg: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M21.6 7.2a2.7 2.7 0 0 0-1.9-1.9C18 4.8 12 4.8 12 4.8s-6 0-7.7.5A2.7 2.7 0 0 0 2.4 7.2 28.4 28.4 0 0 0 2 12a28.4 28.4 0 0 0 .4 4.8 2.7 2.7 0 0 0 1.9 1.9c1.7.5 7.7.5 7.7.5s6 0 7.7-.5a2.7 2.7 0 0 0 1.9-1.9A28.4 28.4 0 0 0 22 12a28.4 28.4 0 0 0-.4-4.8zM10 15V9l5.2 3L10 15z"/></svg>',
+                }
+              : appLower.includes("instagram")
+                ? {
+                    bg: "linear-gradient(135deg, #f58529, #dd2a7b 55%, #8134af)",
+                    svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1" fill="currentColor" stroke="none"/></svg>',
+                  }
+                : appLower.includes("tiktok")
+                  ? {
+                      bg: "linear-gradient(180deg, #222228, #101014)",
+                      svg: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.5 3a4.8 4.8 0 0 0 3.5 3.5v2.7a7.4 7.4 0 0 1-3.5-1v6.2a5.5 5.5 0 1 1-4.8-5.5v2.8a2.8 2.8 0 1 0 2 2.7V3h2.8z"/></svg>',
+                    }
+                  : appLower.includes("spotify")
+                    ? {
+                        bg: "linear-gradient(180deg, #27d664, #1aa34a)",
+                        svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true"><path d="M5.5 9.5c4.5-1.4 9.5-1 13.5 1.1"/><path d="M6.8 13c3.6-1 7.6-.7 10.8 1"/><path d="M8.2 16.4c2.6-.7 5.5-.5 7.8.7"/></svg>',
+                      }
+                    : appLower.includes("slack")
+                      ? {
+                          bg: "linear-gradient(180deg, #611f69, #4a154b)",
+                          svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M9 4v16M15 4v16M4 9h16M4 15h16"/></svg>',
+                        }
+                      : appLower.includes("gmail") || appLower.includes("mail") || appLower.includes("outlook")
+                        ? {
+                            bg: "linear-gradient(180deg, #f25444, #d93829)",
+                            svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg>',
+                          }
+                        : null;
+
+    if (brandBadge && tone === "info") {
+      noteBadge?.classList.add("is-app");
+      noteBadge?.style.setProperty("--note-app-bg", brandBadge.bg);
+      noteGlyph.classList.remove("is-app");
+      noteGlyph.innerHTML = brandBadge.svg;
+    } else if (note.icon && tone === "info") {
+      noteBadge?.classList.add("is-app");
+      noteBadge?.style.removeProperty("--note-app-bg");
+      noteGlyph.classList.add("is-app");
+      const img = document.createElement("img");
+      img.className = "note-app-img";
+      img.alt = "";
+      img.src = note.icon;
+      img.onerror = setGlyphFallback;
+      noteGlyph.replaceChildren(img);
     } else {
-      noteGlyph.innerHTML = icon("bell");
+      setGlyphFallback();
     }
 
     const head = note.title.trim() || note.app || "Notification";
@@ -4837,8 +4531,6 @@ function pushNote(note: NoteItem, quiet = false): void {
   renderNoteList();
   renderNoteHead(note, true);
   if (quiet || prefs.notesQuiet) return;
-  // A note never shoves an agent off the screen; a low battery is the one
-  // exception, and never interrupts the expanded panel.
   if (note.tone === "low" && mode !== "open") {
     showLowBatteryPeek();
     return;
@@ -4859,14 +4551,11 @@ function toggleNotes(): void {
   updateFootprint();
 }
 
-// ---------- timer ----------
+/* timer */
 
 const TIMER_BARS = 30;
-// One bar per minute, and the ruler is also the length picker.
 const TIMER_MAX_MIN = 30;
 const DIAL_C = 2 * Math.PI * 8;
-// The length the timer falls back to: a finished run reloads it, so the bar
-// never stays parked on 00:00 and the collapsed pill disappears with it.
 const TIMER_DEFAULT = 5 * 60;
 let timerTotal = TIMER_DEFAULT;
 let timerLeft = TIMER_DEFAULT;
@@ -4879,8 +4568,6 @@ function timerRemaining(): number {
   return Math.max(0, timerLeft - (performance.now() - timerAt) / 1000);
 }
 
-/* The filled ticks run from a burnt orange at the start of the run to bright
-   amber under the head, so a finished stretch reads as one gradient ruler. */
 function tickColor(index: number, filled: number): string {
   const t = filled <= 1 ? 1 : Math.min(1, Math.max(0, index / (filled - 1)));
   const r = Math.round(214 + (255 - 214) * t);
@@ -4903,8 +4590,6 @@ function renderTimer(): void {
   const label = `${two(Math.floor(whole / 60))}:${two(whole % 60)}`;
   const done = left <= 0;
   const progress = timerTotal > 0 ? Math.max(0, Math.min(1, 1 - left / timerTotal)) : 0;
-  // Once it counts, the reading keeps hundredths the way the stopwatch card
-  // does; at rest it stays whole minutes so the picker reads calmly.
   const counting = timerRunning || left < timerTotal;
   const hundredths = Math.min(99, Math.floor((left - whole) * 100));
   const shown = counting ? `${label},${two(hundredths)}` : label;
@@ -4927,7 +4612,6 @@ function renderTimer(): void {
       fill.style.setProperty("--tick", isLit ? tickColor(i, filled) : "transparent");
     }
   }
-  // The 10 and 20 labels light up as the run passes them.
   const passed = counting ? progress * TIMER_BARS : Math.round(timerTotal / 60);
   timerScale.forEach((label, i) => label.classList.toggle("is-lit", passed >= (i + 1) * 10));
   const paused = !timerRunning && left < timerTotal;
@@ -4937,8 +4621,6 @@ function renderTimer(): void {
     timerPlay.setAttribute("aria-label", `${playLabel} timer`);
   }
   timerReset.disabled = !timerRunning && !paused;
-  // Stopwatch face: the ruler is the length picker and steps aside once the
-  // run is live, where the end time and elapsed time take its place.
   pageTimer.classList.toggle("is-counting", counting);
   pageTimer.classList.toggle("is-running", timerRunning);
   pageTimer.classList.toggle("is-done", done);
@@ -4950,7 +4632,6 @@ function renderTimer(): void {
   } else {
     timerEnds.textContent = label;
   }
-  // Collapsed pill: the dial is the countdown, hand sweeping once per run.
   idleTimerText.textContent = shown;
   idleDialArc.style.strokeDashoffset = String(DIAL_C * (1 - progress));
   idleDialHand.style.transform = `rotate(${progress * 360}deg)`;
@@ -4990,8 +4671,6 @@ function finishTimer(): void {
     at: Date.now(),
     tone: "info",
   });
-  // Once the note has landed the notch goes back to its default face: the
-  // collapsed pill (the round dial) is gone and the timer is reloaded.
   timerTotal = TIMER_DEFAULT;
   timerLeft = TIMER_DEFAULT;
   renderTimer();
@@ -5004,8 +4683,6 @@ function bindTimer(): void {
     bar.append(document.createElement("span"));
     timerBars.append(bar);
   }
-  // The ruler is the length picker: drag across it to set 1-30 min. It stays
-  // inert while the timer runs so a stray drag cannot restart a run.
   const ruler = timerBars.parentElement as HTMLDivElement;
   const minutesAt = (clientX: number): number => {
     const rect = timerBars.getBoundingClientRect();
@@ -5048,7 +4725,6 @@ function bindTimer(): void {
     const current = Math.round(timerTotal / 60);
     setLength(Math.max(1, Math.min(TIMER_MAX_MIN, current + delta * step)));
   }, { passive: false });
-  // A slider answers the arrow keys too: one minute a press, five with shift.
   timerRuler.addEventListener("keydown", (event) => {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     event.preventDefault();
@@ -5074,7 +4750,6 @@ function bindTimer(): void {
     }
     renderTimer();
   });
-  // The whole note card is the hit area now: no ring, no separate button.
   peekNote.addEventListener("click", (event) => {
     event.stopPropagation();
     toggleNotes();
@@ -5084,7 +4759,7 @@ function bindTimer(): void {
   renderTimer();
 }
 
-// ---------- helper ----------
+/* helper */
 function escapeHtml(str: string): string {
   return str.replace(/[&<>"']/g, (m) => ({
     "&": "&amp;",
@@ -5095,7 +4770,7 @@ function escapeHtml(str: string): string {
   }[m] || m));
 }
 
-// ---------- calendar ----------
+/* calendar */
 type CalEvent = { id: string; date: string; time: string; title: string };
 
 const CAL_EVENTS_KEY = "piko:cal-events";
@@ -5140,7 +4815,6 @@ function saveCalEvents(): void {
   try {
     window.localStorage.setItem(CAL_EVENTS_KEY, JSON.stringify(calEvents));
   } catch {
-    /* plans live for the session if the store is full */
   }
 }
 
@@ -5184,8 +4858,6 @@ function renderCalendar(): void {
     calSideKicker.textContent = `${isToday ? "Today · " : ""}${day}, ${selectedDate.getDate()} ${mShort}`;
   }
 
-  // The side panel is real data only: the selected day's holiday, the plans
-  // saved for it, and (today only) whatever is still open in Reminders.
   const sideEventsEl = document.getElementById("cal-side-events");
   if (sideEventsEl) {
     const items: { title: string; time: string; color: "blue" | "orange" | "green" | "red"; id?: string }[] = [];
@@ -5238,7 +4910,7 @@ function renderCalendar(): void {
 
   let html = `<div class="cal-dows-bar">${dows.map((d) => `<span class="cal-cell-dow">${d}</span>`).join("")}</div>`;
 
-  const totalCells = 35; // 5 rows x 7 days
+  const totalCells = 35;
   for (let i = 0; i < totalCells; i++) {
     const dayNum = i - startOffset + 1;
     if (dayNum <= 0) {
@@ -5284,7 +4956,6 @@ function bindCalendar(): void {
   const titleInput = document.getElementById("cal-side-title") as HTMLInputElement | null;
   const timeInput = document.getElementById("cal-side-time") as HTMLInputElement | null;
 
-  // ---------- Apple-style time wheel ----------
   const timePop = document.getElementById("cal-time-pop");
   const hourWheel = document.getElementById("cal-hour-wheel");
   const minuteWheel = document.getElementById("cal-minute-wheel");
@@ -5296,10 +4967,6 @@ function bindCalendar(): void {
 
   const pad2 = (value: number): string => String(value).padStart(2, "0");
 
-  // The card hangs off the time field itself, right-aligned, like a native
-  // popup. While it is open the side panel shows only the form, so the field
-  // sits high enough for the card to stay inside the notch. Measuring the page
-  // (not the viewport) keeps it correct while the track is mid-slide.
   const placeCalTime = (): void => {
     if (!timePop || !timeInput) return;
     const pageEl = document.getElementById("page-calendar");
@@ -5368,14 +5035,10 @@ function bindCalendar(): void {
     window.clearTimeout(timeCloseTimer);
     timePop.hidden = false;
     timePop.classList.remove("is-closing");
-    // Clear the side panel first: the form moves to the top, which is what
-    // gives the card room directly under the field.
     document.getElementById("page-calendar")?.classList.add("is-picking");
     placeCalTime();
     void timePop.offsetWidth;
     timePop.classList.add("is-open");
-    // Position the wheels before the first paint; rAF repeats it once the
-    // compositor is awake so a hidden tab never opens on 00:00.
     setWheel(hourWheel, timeHour);
     setWheel(minuteWheel, timeMinute);
     requestAnimationFrame(() => {
@@ -5431,8 +5094,6 @@ function bindCalendar(): void {
 
   timeDone?.addEventListener("click", () => closeCalTime(true));
 
-  // No backdrop: the card floats over the page, so a press anywhere else is
-  // what dismisses it — the field itself must not immediately reopen.
   document.addEventListener("pointerdown", (event) => {
     if (!calTimeOpen) return;
     const target = event.target as Element | null;
@@ -5510,7 +5171,7 @@ function bindCalendar(): void {
   renderCalendar();
 }
 
-// ---------- to-do ----------
+/* to-do */
 type TodoItem = {
   id: string;
   text: string;
@@ -5543,7 +5204,6 @@ function saveTodos(): void {
   try {
     localStorage.setItem("piko:todos", JSON.stringify(todos));
   } catch {
-    // ignore
   }
 }
 
@@ -5576,7 +5236,6 @@ function renderTodos(): void {
     )
     .join("");
 
-  // Today's agenda borrows open reminders, so keep it in sync with the list.
   renderCalendar();
 }
 
@@ -5635,9 +5294,7 @@ function bindTodo(): void {
   });
 }
 
-// ---------- note ----------
-/* A scratchpad that survives restarts. It is the one thing in the hub that is
-   useful in the first second: type, and it is already saved. */
+/* note */
 
 const NOTE_KEY = "piko:note";
 const NOTE_MAX = 4000;
@@ -5666,7 +5323,6 @@ function saveNote(text: string): void {
   try {
     localStorage.setItem(NOTE_KEY, text);
   } catch {
-    /* Out of quota: the text still lives in the field, so nothing is lost. */
   }
 }
 
@@ -5692,14 +5348,11 @@ function bindNote(): void {
     }, 220);
   });
 
-  // The notch can collapse mid-keystroke, before the debounce lands.
   window.addEventListener("blur", () => {
     window.clearTimeout(noteSaveTimer);
     saveNote(input.value);
   });
 
-  // Escape belongs to the note while it has focus, otherwise the notch closes
-  // and the half-typed line is gone.
   input.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
     event.stopPropagation();
@@ -5714,7 +5367,7 @@ function bindNote(): void {
   });
 }
 
-// ---------- money ----------
+/* money */
 
 type MoneyEntry = {
   id: string;
@@ -5744,8 +5397,6 @@ function moneySigned(entry: MoneyEntry): string {
   return `${entry.type === "in" ? "+" : "−"} ${moneyFormat(entry.amount)}`;
 }
 
-/* Accepts "1500000", "1.500.000", "250k" and "1,5jt" — the shapes people
-   actually type into a tiny notch field. */
 function parseMoneyInput(raw: string): number {
   const text = raw.toLowerCase().replace(/rp|\s/g, "");
   const scale = /(jt|juta)$/.test(text) ? 1_000_000 : /k$/.test(text) ? 1_000 : 1;
@@ -5772,7 +5423,6 @@ function saveMoney(): void {
   try {
     localStorage.setItem(MONEY_KEY, JSON.stringify(moneyEntries.slice(0, 400)));
   } catch {
-    // ignore
   }
 }
 
@@ -5944,7 +5594,7 @@ function bindMoney(): void {
   });
 }
 
-// ---------- mode and navigation ----------
+/* mode and navigation */
 
 let manualMinimal = false;
 let autoMinimized = false;
@@ -5952,10 +5602,6 @@ let isMinimal = false;
 let autoMinTimer = 0;
 
 function updateEffectiveMinimal(): void {
-  // Only a lyric line that actually hangs under the bar may hold it open. The
-  // old test was `lyricsOpen`, which stays true after the panel was opened once
-  // (going idle is documented to keep lyrics on), so anyone who had looked at
-  // lyrics never got an auto-minimised bar again — even with no line showing.
   const isLyricsActive =
     notch.classList.contains("is-compact-lyric") ||
     (lyricsOpen && prefs.compactLyrics && media.active);
@@ -5979,17 +5625,15 @@ function updateFootprint(): void {
     return;
   }
   const isLyricsOpen = page === 0 && lyricsOpen;
-  let width = NOTCH_IDLE[0];
+  let width = idleWidth();
   let height = NOTCH_IDLE[1];
   if (mode === "open") {
-    // Every tab shares one shell size; the busier pages fit their content into
-    // it rather than growing the notch, except when the bottom dock spreads.
     const openHeight = dockHovered ? NOTCH_OPEN_DOCK_H : NOTCH_OPEN[1];
     [width, height] = isLyricsOpen ? [648, openHeight] : [NOTCH_OPEN[0], openHeight];
   } else if (mode === "peek") {
-    [width, height] = [peekWidth || NOTCH_PEEK[0], NOTCH_PEEK[1]];
+    [width, height] = [peekWidth || NOTCH_PEEK[0], peekHeight || NOTCH_PEEK[1]];
   } else if (mode === "charge") {
-    [width, height] = NOTCH_IDLE;
+    [width, height] = [idleWidth(), NOTCH_IDLE[1]];
   } else if (mode === "device") {
     [width, height] = NOTCH_CARD;
   } else if (mode === "volume") {
@@ -5998,19 +5642,12 @@ function updateFootprint(): void {
     [width, height] = [220, 46];
   } else if (mode === "ai") {
     const hasBarAttachments = !aiExpanded && pendingAttachments.length > 0;
-    // The notch's own height for the command list is 356 (see styles.css); the
-    // window has to match it or the last rows hang outside the shell. Every
-    // attachment is a 34px square tile, so the bar is exactly 46 + 8 + 34 + 8.
     const expandedHeight = aiSlashOpen ? 356 : 260;
     const barHeight = hasBarAttachments ? 96 : 46;
     [width, height] = aiExpanded ? [560, expandedHeight] : [420, barHeight];
   } else if (mode === "note") {
-    // A note toast is the idle bar's height, only wider when its sentence needs
-    // it; the opened history list is the one state that grows the shell.
     [width, height] = notesOpen ? [676, 92] : [noteWidth || NOTCH_IDLE[0], NOTCH_IDLE[1]];
   } else if (mode === "ocr") {
-    // The OCR instruction sets the width: the shell is exactly as wide as the
-    // line it is carrying, never narrower than a collapsed bar.
     [width, height] = [ocrWidth || 320, 46];
   }
   if (mode === "idle" && pillVisible) width = Math.max(width, pillWidth);
@@ -6021,71 +5658,48 @@ let openMorphTimer = 0;
 let collapseMorphTimer = 0;
 let dockHovered = false;
 let dockShrinkTimer = 0;
+let hideHudTooltip: () => void = () => {};
+let repositionHudTooltip: () => void = () => {};
 
 function applyMode(next: Mode): void {
   if (next !== "open" && calTimeOpen) closeCalTimeFn(false);
   const wasOpen = mode === "open";
-  // A spring mid-flight owns the box: hand it back before the mode's own size
-  // takes over, or the inline width would outrank the new --notch-w and the
-  // next mode would not resize at all.
+  if (wasOpen && next !== "open") hideHudTooltip();
   gsap.killTweensOf(notch);
   window.clearTimeout(springSettle);
   window.cancelAnimationFrame(springFrame);
-  // Killing the spring also cancels the frame that would have settled it, so
-  // the class that turns the CSS transitions off has to go right here. Left
-  // behind, every later mode change snapped instead of morphing (open → AI
-  // was the one that hit it, because the card takes the shell over mid-flight).
   springFrame = 0;
   notch.classList.remove("is-shell-springing");
   expanded.classList.remove("is-panel-in");
   notch.style.removeProperty("width");
   notch.style.removeProperty("height");
   notch.style.removeProperty("transition");
-  // The radius and the shoulders were written inline by the spring that was
-  // just cancelled. Left behind, they outrank the new mode's own values and the
-  // card keeps a corner radius from the middle of an animation that no longer
-  // exists — the "the rounding is different every time" bug.
   notch.style.removeProperty("--surface-r");
   notch.style.removeProperty("--shoulder");
   notch.style.removeProperty("--shoulder-h");
   mode = next;
   notch.dataset.mode = next;
-  // Translate is a sub-view of Piko AI, never a landing tab. The moment the
-  // shell stops showing it, return to the tab it was opened from so closing
-  // and reopening the notch cannot resurrect the old translate screen.
   if (next !== "open" && page === TRANSLATE_PAGE) {
     const fallback = translateReturnPage ?? 0;
     translateReturnPage = null;
     translateReturnMode = null;
     setPage(fallback, false);
   }
-  // Content arrives like the shell does: each row lifts out on its own beat
-  // instead of simply being switched on. Re-triggered per open, and removed
-  // once the stagger is done so later tab slides stay ordinary. No forced
-  // reflow here: the class is cleared whenever the shell leaves the open mode,
-  // so adding it is enough to start the animation — and the layout read that
-  // used to sit here flushed the whole panel a second time. That double flush
-  // was the 20–35ms hitch at the start of every open.
   if (next === "open" && !wasOpen) {
     notch.classList.remove("is-collapsing");
     notch.classList.add("is-opening");
     window.clearTimeout(openMorphTimer);
     openMorphTimer = window.setTimeout(() => notch.classList.remove("is-opening"), 720);
-    // The rows lift in on their own springs, one --stagger apart.
-    animatePageContent(true);
+    animatePageContent();
   } else if (next !== "open") {
     window.clearTimeout(openMorphTimer);
     window.clearTimeout(splashSignTimer);
     notch.classList.remove("is-opening", "is-shelf-splash", "is-shelf-drag");
-    // The panel is gone from the picture the moment the mode changes, so the
-    // rows' inline transforms have to go with it rather than linger.
+    closeWeatherSearch();
     if (wasOpen) clearReveal();
     if (wasOpen && next === "idle") {
       notch.classList.add("is-collapsing");
       window.clearTimeout(collapseMorphTimer);
-      // Outlast the shell spring (--shell-w = .5s): dropping the class at 360ms
-      // stripped its !important fades while the box was still travelling, so the
-      // glass snapped instead of dissolving with the collapse.
       collapseMorphTimer = window.setTimeout(() => notch.classList.remove("is-collapsing"), 560);
     }
   }
@@ -6105,17 +5719,13 @@ function applyMode(next: Mode): void {
   const aiVisible = next === "ai";
   aiSurface.setAttribute("aria-hidden", aiVisible ? "false" : "true");
   aiSurface.hidden = !aiVisible;
-  // The character only runs while its surface is on screen: a hidden bot draws nothing.
   for (const bot of aiBots) bot.setActive(aiVisible);
-  setAiBotCursorPolling(aiVisible);
+  setAiBotCursorPolling(aiVisible || notch.classList.contains("is-agent-ask"));
   ocrHint.setAttribute("aria-hidden", next === "ocr" ? "false" : "true");
   if (!aiVisible) {
     aiInput.blur();
     aiInputInline.blur();
   }
-  // Never hide the panel while a field inside it still owns focus: the browser
-  // warns about aria-hidden on an ancestor, and the focus call can scroll the
-  // clipped surface itself (which clipped the top of the translate page).
   if (!open) {
     const active = document.activeElement as HTMLElement | null;
     if (active && expanded.contains(active)) active.blur();
@@ -6157,8 +5767,6 @@ function applyMode(next: Mode): void {
 }
 
 function openNotch(targetPage?: number): void {
-  // AI is its own surface. Nothing — hover, focus, a stray click — may replace
-  // a live conversation with a page tab; only closeAi() leaves this mode.
   if (mode === "ai") return;
   window.clearTimeout(closeTimer);
   window.clearTimeout(peekTimer);
@@ -6167,16 +5775,11 @@ function openNotch(targetPage?: number): void {
     peekKind = null;
     peekSession = null;
   }
-  // Translate only opens from Piko AI; a plain notch click falls back to the
-  // tab it was opened from instead of re-showing it.
   if (targetPage === undefined && page === TRANSLATE_PAGE) {
     targetPage = translateReturnPage ?? 0;
     translateReturnPage = null;
   }
   if (targetPage !== undefined) setPage(targetPage);
-  // "Lyrics" in Settings means the panel rides along whenever the notch opens
-  // on a track. Toggling the mini button inside the notch still wins for the
-  // rest of the session.
   if (prefs.lyrics && mode !== "open" && page === 0 && media.active && !lyricsOpen) {
     setLyricsOpen(true);
   }
@@ -6185,9 +5788,6 @@ function openNotch(targetPage?: number): void {
   const reveal = (): void => {
     applyMode("open");
     springShell(from);
-    // The panel is the same one that was open before the collapse, but its
-    // viewport just changed width: put the live line back in the middle instead
-    // of leaving it wherever the compact pass left it.
     if (lyricsOpen && page === 0) {
       alignLyrics(true);
       requestAnimationFrame(() => alignLyrics(true));
@@ -6199,54 +5799,32 @@ function openNotch(targetPage?: number): void {
 function goIdle(): void {
   if (mode === "idle") return;
   window.clearTimeout(peekTimer);
+  clearAgentAsk();
   peekKind = null;
   peekSession = null;
   const from = shellBox();
-  // Lyrics stay on: collapsing the shell keeps the current line hanging below.
   applyMode("idle");
-  // Re-sync on the way down. The line that hangs under the bar must be the one
-  // being sung right now, even if the panel was opened from a stale row.
   if (lyricsOpen && media.active) syncLyrics(currentPosition() * 1000, true);
   springShell(from);
+  if (agentApprovals.length > 0 && !askAnswered) {
+    window.setTimeout(() => {
+      if (mode === "idle") showAgentAsk(agentApprovals[0]);
+    }, 60);
+  }
 }
 
-// ---------- OCR: the instruction lives inside the notch ----------
+/* OCR */
 
-/* The overlay used to paint the instruction onto the frozen screen a few pixels
-   under the bar. The shell is the one surface guaranteed to still be there for
-   the whole session, so the line belongs in it: the notch stays open at a
-   readable width instead of collapsing to the idle pill, and the text can never
-   be clipped by the shell or leave with the overlay. */
 const OCR_HINT_DEFAULT = "Select any text or image · Esc to cancel";
 
 let ocrWidth = 0;
-/* What the notch was showing before the session took it over, so Ask Piko — or
-   an open panel — comes back exactly as it was left. */
 let ocrReturnMode: Mode | null = null;
-/* Leaving the panel drops the translate tab (see `applyMode`), so a session
-   that starts there has to put it back by hand. */
 let ocrReturnPage: number | null = null;
 let translateReturnMode: Mode | null = null;
 let ocrEndTimer = 0;
-/* A successful read ends the session twice: the overlay asks to be hidden and
-   the backend confirms the copy. Only the confirmation may hold the notch open
-   a beat longer, so the hide that follows it must not cut that short. */
 let ocrCopied = false;
-/* When the last session was cancelled. The overlay and the shell are separate
-   windows, so a hint written just before Esc can still land after it — that
-   leftover line is what used to appear across an idle notch. */
 let ocrClosedAt = 0;
-/* When the user last asked for a scan. The overlay announces its instruction
-   line on its own clock — on every visibility change, including ones the user
-   never started — and a line that arrives long after a session ended put the
-   OCR bar (and its rim) back on an idle notch. A hint may only open the bar
-   while a session the user began is still in its first moments. */
 let ocrStartedAt = 0;
-/* A session that stops talking must not keep the bar. The overlay ends itself on
-   every path it controls, but a window that went away any other way sent no
-   event at all, and the mode could then stay "ocr" for the rest of the session
-   — an idle notch wearing a scan instruction and its rim, which is exactly the
-   line that kept reappearing on its own. */
 const OCR_SILENCE_MS = 20_000;
 let ocrWatchdog = 0;
 
@@ -6261,7 +5839,6 @@ function armOcrWatchdog(): void {
 
 function fitOcrWidth(text: string): void {
   const line = Math.ceil(measureText(text, `550 13px ${FONT_STACK}`));
-  // viewfinder icon 16 + gap 8 + row padding 32 + slack 8
   ocrWidth = Math.round(Math.min(640, Math.max(240, line + 64)));
   notch.style.setProperty("--ocr-w", `${ocrWidth}px`);
 }
@@ -6297,8 +5874,6 @@ function endOcrSession(): void {
   ocrCopied = false;
   if (mode !== "ocr") return;
   const from = shellBox();
-  // Only a state the user was actually in is worth handing back: a peek or a
-  // HUD has already expired by the time a read finishes.
   const back = ocrReturnMode === "open" || ocrReturnMode === "ai" ? ocrReturnMode : null;
   const backPage = ocrReturnPage;
   ocrReturnMode = null;
@@ -6312,28 +5887,80 @@ function endOcrSession(): void {
   }
 }
 
+function enabledPageIndices(): number[] {
+  return prefs.notchPages
+    .filter((entry) => entry.enabled)
+    .map((entry) => PAGE_KEYS.indexOf(entry.id))
+    .filter((index) => index >= 0 && index < TRANSLATE_PAGE);
+}
+
+function adjacentEnabledPage(direction: -1 | 1): number {
+  const enabled = enabledPageIndices();
+  const current = enabled.indexOf(page);
+  if (current < 0) return enabled[direction > 0 ? 0 : enabled.length - 1] ?? 0;
+  return enabled[(current + direction + enabled.length) % enabled.length] ?? 0;
+}
+
+function orderedPageIndices(): number[] {
+  const normalPages = prefs.notchPages
+    .map(({ id }) => PAGE_KEYS.indexOf(id))
+    .filter((index) => index >= 0 && index < TRANSLATE_PAGE);
+  return [...normalPages, TRANSLATE_PAGE];
+}
+
+function pagePosition(index: number): number {
+  return orderedPageIndices().indexOf(index);
+}
+
+function syncPageOrder(): void {
+  const orderedPages = orderedPageIndices()
+    .map((index) => pages[index])
+    .filter((page): page is HTMLElement => page !== undefined);
+  if (orderedPages.some((page, index) => track.children[index] !== page)) {
+    track.append(...orderedPages);
+  }
+
+  const dock = tabDots[0]?.parentElement;
+  if (!dock) return;
+  const tabsByPage = new Map<string, HTMLButtonElement>();
+  for (const dot of tabDots) {
+    const pageKey = PAGE_KEYS[Number(dot.dataset.page)];
+    if (pageKey) tabsByPage.set(pageKey, dot);
+  }
+  const orderedTabs = document.createDocumentFragment();
+  for (const setting of prefs.notchPages) {
+    const dot = tabsByPage.get(setting.id);
+    if (!dot) continue;
+    dot.hidden = !setting.enabled;
+    orderedTabs.append(dot);
+  }
+  dock.insertBefore(orderedTabs, dock.querySelector("#dock-gear"));
+}
+
 function setPage(index: number, animate = true): void {
   if (calTimeOpen) closeCalTimeFn(false);
   const previousPage = page;
-  const nextPage = Math.max(0, Math.min(PAGE_NAMES.length - 1, index));
+  let nextPage = Math.max(0, Math.min(PAGE_NAMES.length - 1, index));
+  if (
+    nextPage !== TRANSLATE_PAGE &&
+    !prefs.notchPages.some((entry) => entry.id === PAGE_KEYS[nextPage] && entry.enabled)
+  ) {
+    nextPage = enabledPageIndices()[0] ?? 0;
+  }
   if (nextPage !== previousPage && animate && !restoringPage) {
     pageHistory.push(previousPage);
     if (pageHistory.length > 24) pageHistory.shift();
   }
   page = nextPage;
+  const position = pagePosition(page);
   if (!animate) track.style.transition = "none";
   track.style.setProperty("--page-count", String(PAGE_NAMES.length));
-  // In Liquid Glass mode, avoid `transform` on `.track` because Chromium treats
-  // any transformed ancestor as a Backdrop Root, which blocks `backdrop-filter`
-  // on inner buttons/cards from seeing the notch backdrop.
   if (prefs.liquidGlass) {
     track.style.transform = "";
-    track.style.marginLeft = `${-page * 100}%`;
+    track.style.marginLeft = `${-position * 100}%`;
   } else {
     track.style.marginLeft = "";
-    // translate3d % is relative to the track itself, which is page-count wide,
-    // so one page back is 100/page-count of it.
-    track.style.transform = `translate3d(${(-page * 100) / PAGE_NAMES.length}%, 0, 0)`;
+    track.style.transform = `translate3d(${(-position * 100) / PAGE_NAMES.length}%, 0, 0)`;
   }
   if (!animate) {
     void track.offsetWidth;
@@ -6343,15 +5970,23 @@ function setPage(index: number, animate = true): void {
     node.classList.toggle("is-active", i === page);
     node.setAttribute("aria-hidden", i === page ? "false" : "true");
   });
-  tabDots.forEach((dot, i) => {
-    dot.classList.toggle("is-active", i === page);
-    dot.setAttribute("aria-selected", i === page ? "true" : "false");
+  tabDots.forEach((dot) => {
+    const active = Number(dot.dataset.page) === page;
+    dot.classList.toggle("is-active", active);
+    dot.setAttribute("aria-selected", active ? "true" : "false");
   });
   notch.dataset.page = PAGE_KEYS[page];
   notch.classList.toggle("is-translate-page", page === TRANSLATE_PAGE);
   if (page !== TRANSLATE_PAGE && !aiTrDropdown.hidden) closeTrDropdown();
   if (page === TRANSLATE_PAGE) paintTrLanguages();
   if (page === MONEY_PAGE) renderMoney();
+  if (page !== WEATHER_PAGE) closeWeatherSearch();
+  if (page === WEATHER_PAGE) refreshWeather();
+  if (page === PRAYER_PAGE) refreshPrayer();
+  if (PAGE_KEYS[page] === "sysmon") startSysmonPolling();
+  else stopSysmonPolling();
+  if (page === GITHUB_PAGE) refreshGithub();
+  if (page === SOCIAL_PAGE) refreshSocial();
   notch.classList.toggle("is-lyrics", page === 0 && lyricsOpen);
   if (page !== 0 && lyricsOpen) {
     setLyricsOpen(false);
@@ -6359,19 +5994,19 @@ function setPage(index: number, animate = true): void {
     window.requestAnimationFrame(() => alignLyrics(false));
   }
   syncShelfSelect();
-  // the quick-action pill only exists on the shelf, so its thumb can only be
-  // measured once that page is on screen
   if (page === 1) {
     window.requestAnimationFrame(() =>
       slideThumbTo(shelfPane === "clips" ? pillClip : pillDrop),
     );
   }
-  updateFootprint();
+  if (previousPage === SOCIAL_PAGE && page !== SOCIAL_PAGE && animate && mode === "open") {
+    window.setTimeout(updateFootprint, 540);
+  } else {
+    updateFootprint();
+  }
   if (animate && mode === "open") {
     springShell();
   }
-  // A tab switch is a fresh panel: its rows lift in on the same beat as an open.
-  if (mode === "open") animatePageContent(true);
 }
 
 function returnFromTranslate(): void {
@@ -6389,9 +6024,6 @@ function returnFromTranslate(): void {
   springShell(from);
 }
 
-/* One back rule for the whole notch: leave the sub-view first (translate,
-   history, token usage), then step back through the pages that were actually
-   visited, and only close the shell when there is nowhere left to go. */
 function goBack(): void {
   if (mode === "open" && page === TRANSLATE_PAGE) {
     returnFromTranslate();
@@ -6429,8 +6061,6 @@ function goBack(): void {
   if (mode !== "idle") goIdle();
 }
 
-// The Shelf tab holds two panes: dropped files and clipboard history. The
-// pill slider in the header is the switch — one tab, two views.
 type ShelfPane = "files" | "clips";
 
 let shelfPane: ShelfPane = "files";
@@ -6446,13 +6076,10 @@ function setShelfPane(next: ShelfPane): void {
   pillDrop.classList.toggle("is-on", next === "files");
   pillClip.classList.toggle("is-on", next === "clips");
   slideThumbTo(next === "clips" ? pillClip : pillDrop);
-  // "20s ago" goes stale while the pane is out of view
   if (next === "clips") renderClips();
   syncShelfSelect();
 }
 
-// A file is in the air over Piko. Switch to the Shelf before the drop so the
-// file always lands on a visible tray, even when music or agents were showing.
 function setShelfDrag(active: boolean): void {
   isDraggingFile = active;
   if (mode === "ai") {
@@ -6470,12 +6097,8 @@ function setShelfDrag(active: boolean): void {
     notch.style.removeProperty("--drag-near");
     return;
   }
-  // Start from the floor: the first Over event decides how close the file is.
   notch.style.setProperty("--drag-near", "0");
   if (mode !== "open") {
-    // Put the shelf in place before the shell unfolds. Sliding the page at the
-    // same time as the 780ms shell expansion made the auto-switch look like two
-    // animations fighting; arriving already on Shelf reads as one motion.
     setPage(1, false);
     openNotch();
   } else if (page !== 1) {
@@ -6484,9 +6107,6 @@ function setShelfDrag(active: boolean): void {
   if (shelfPane !== "files") setShelfPane("files");
 }
 
-/* A file approaching the notch lights the shelf colour up gradually. Distance
-   is measured in CSS pixels from the notch rect, with a 220px runway so the
-   colour starts rising well before the drop. */
 function setShelfProximity(physX: number, physY: number): void {
   if (!notch.classList.contains("is-shelf-drag")) return;
   if (!Number.isFinite(physX) || !Number.isFinite(physY)) return;
@@ -6497,8 +6117,6 @@ function setShelfProximity(physX: number, physY: number): void {
   const dx = Math.max(rect.left - x, 0, x - rect.right);
   const dy = Math.max(rect.top - y, 0, y - rect.bottom);
   const raw = Math.max(0, Math.min(1, 1 - Math.hypot(dx, dy) / 240));
-  // Ease the ramp so the colour does not jump when the cursor crosses into the
-  // notch: it should grow as the file closes the last few pixels in.
   const near = raw * raw * (3 - 2 * raw);
   notch.style.setProperty("--drag-near", near.toFixed(3));
 }
@@ -6512,15 +6130,11 @@ function scheduleClose(): void {
 
 function handleHoverIn(): void {
   window.clearTimeout(closeTimer);
-  // The AI panel is its own mode: hovering the shell must never replace it
-  // with a page tab halfway through a conversation.
   if (mode === "ai") return;
-  // Click mode keeps the bar perfectly still until it is clicked.
   if (prefs.openOn === "click") return;
   if (mode === "open") return;
-  // The mouse crossing the bar mid-drag must not replace the OCR instruction
-  // with the panel — the notch is in the middle of the screen being selected.
   if (mode === "ocr") return;
+  if (notch.classList.contains("is-agent-ask") || agentApprovals.length > 0) return;
   if (mode === "peek" || mode === "charge" || mode === "device") {
     openNotch(0);
     return;
@@ -6532,40 +6146,20 @@ function handleHoverOut(): void {
   if (mode === "open") scheduleClose();
 }
 
-// ---------- preferences ----------
+/* preferences */
 
-/* Settings live in their own window (settings.html). The notch only applies
-   the values; localStorage is the channel between the two windows, so a
-   switch flips here on the next storage event. */
 let prefs: Prefs = { ...PREFS_DEFAULTS };
-
-/* The Desktop Clock window is native, so the notch (which is always running)
-   is what brings it back after a restart or a launch-at-login start. Settings
-   opens and closes it too; the command is idempotent by window label. */
-let desktopClockOpen = false;
-function syncDesktopClock(enabled: boolean): void {
-  if (!isTauri || enabled === desktopClockOpen) return;
-  desktopClockOpen = enabled;
-  const command = enabled ? "desktop_clock_open" : "desktop_clock_close";
-  const args = enabled ? { edit: false } : undefined;
-  void invoke(command, args).catch((error) => {
-    console.warn("Piko: desktop clock", error);
-    desktopClockOpen = false;
-  });
-}
 
 function applyPrefs(): void {
   document.body.classList.toggle("reduce-motion", prefs.reduceMotion);
   document.body.classList.toggle("fast-motion", prefs.animationSpeed === "fast");
-  // The global shortcut lives in Rust (the notch may not have focus), so the
-  // chosen combo has to be pushed there. Without this the poller kept watching
-  // Alt+Space — Windows' own window menu — and Piko opened by itself.
   if (isTauri) {
     void invoke("set_shortcuts", {
       ai: prefs.aiShortcut,
       agent: prefs.agentShortcut,
       enabled: prefs.aiEnabled,
     }).catch(() => {});
+    void invoke("set_agent_access", { mode: prefs.agentAccess || "smart" }).catch(() => {});
   }
   notch.classList.toggle("hide-date", !prefs.showDate);
   notch.classList.toggle("hide-art", !prefs.showArt);
@@ -6573,26 +6167,32 @@ function applyPrefs(): void {
   notch.classList.toggle("hide-bars", !prefs.showBars);
   notch.classList.toggle("hide-ring", !prefs.ring);
   notch.classList.toggle("hide-progress", !prefs.showProgress);
-  notch.classList.toggle("notch-floating", prefs.notchStyle === "floating");
+  notch.classList.toggle(
+    "notch-floating",
+    !prefs.liquidGlass && prefs.notchStyle === "floating",
+  );
+  notch.style.setProperty("--notch-idle-scale", String(prefs.notchScale / 100));
+  syncIdleWidth();
+  if (isTauri) {
+    void invoke("sync_tray_notch_size", {
+      scale: prefs.notchScale,
+      auto: prefs.notchScaleAuto,
+    }).catch(() => {});
+  }
+  repositionHudTooltip();
+  syncPageOrder();
 
-  // One source of truth for the character's look: a shape morphs, a colour is
-  // repainted, and both are cheap enough to re-apply whenever a pref lands.
   const palette = paletteFor(prefs.botColor, "classic");
   for (const bot of allBots) {
     bot.setShape(prefs.botShape);
     bot.setPalette(palette);
   }
 
-  // The AI glow is three RGB stops rather than one colour, so the tide keeps
-  // depth. Blue is the default; the other sets are picked in Settings. The
-  // shelf reads the same three stops, so the two surfaces can never drift.
   const glow = glowStops(prefs.aiGlow, prefs);
   notch.style.setProperty("--ai-a", glow[0]);
   notch.style.setProperty("--ai-b", glow[1]);
   notch.style.setProperty("--ai-c", glow[2]);
 
-  // The song follows that gradient only when it is synced, or when a preset is
-  // picked for it; "album" keeps the sleeve's own colours.
   const songGlow =
     prefs.syncGradient || prefs.songGradient !== "album"
       ? glowStops(prefs.syncGradient ? prefs.aiGlow : prefs.songGradient, prefs)
@@ -6604,20 +6204,15 @@ function applyPrefs(): void {
     notch.style.setProperty("--song-c", songGlow[2]);
   }
 
-  // Liquid glass: the lower notch shell and solid controls become clear
-  // refracting glass via nico-glass-kit while the top notch area stays black.
   const glassOn = Boolean(prefs.liquidGlass);
   notch.classList.toggle("is-glass", glassOn);
-  syncNotchGlass(glassOn);
+  syncNotchGlass(glassOn, NICO_GLASS_OPTICS);
   setPage(page, false);
 
   manualMinimal = Boolean(prefs.minimalNotch);
   updateEffectiveMinimal();
-  // Turning the aura off while an agent is mid-session has to hide the
-  // window now, not on the next event.
   syncAgentAura();
 
-  // A new holiday country must refetch instead of reusing the old cache key.
   if (calHolidayCountry !== prefs.holidayCountry) {
     calHolidayCountry = prefs.holidayCountry;
     calHolidayKey = "";
@@ -6630,7 +6225,6 @@ function applyPrefs(): void {
   syncIdleSlot();
 }
 
-/* Two soft notes, synthesised on the spot — no asset, no dependency. */
 function chime(): void {
   try {
     const Ctor =
@@ -6638,36 +6232,37 @@ function chime(): void {
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!Ctor) return;
     const ctx = new Ctor();
-    const at = ctx.currentTime;
-    [880, 1174.66].forEach((freq, index) => {
-      const start = at + index * 0.19;
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = "sine";
-      osc.frequency.value = freq;
-      gain.gain.setValueAtTime(0.0001, start);
-      gain.gain.exponentialRampToValueAtTime(0.22, start + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.42);
-      osc.connect(gain).connect(ctx.destination);
-      osc.start(start);
-      osc.stop(start + 0.46);
-    });
-    window.setTimeout(() => void ctx.close(), 1500);
+    const play = (): void => {
+      const at = ctx.currentTime;
+      [880, 1174.66].forEach((freq, index) => {
+        const start = at + index * 0.19;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.0001, start);
+        gain.gain.exponentialRampToValueAtTime(0.22, start + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.42);
+        osc.connect(gain).connect(ctx.destination);
+        osc.start(start);
+        osc.stop(start + 0.46);
+      });
+      window.setTimeout(() => void ctx.close(), 1500);
+    };
+    if (ctx.state === "suspended") {
+      void ctx.resume().then(play).catch(() => void ctx.close());
+    } else {
+      play();
+    }
   } catch {
-    /* no audio device: the timer still finishes quietly */
   }
 }
 
-/* The dock gear and the tray item both land here. In the browser demo there is
-   no second window, so the same page opens in a tab instead. */
 function openSettingsWindow(): void {
   window.clearTimeout(closeTimer);
   window.clearTimeout(peekTimer);
   if (isTauri) {
     void invoke("open_settings_window").catch((error) => {
-      // The window is hidden, not destroyed, so a failure here means the
-      // webview could not be created at all. Keep the reason visible instead
-      // of swallowing it and leaving the gear looking dead.
       console.error("Piko: settings window failed", error);
     });
     return;
@@ -6675,10 +6270,8 @@ function openSettingsWindow(): void {
   window.open("settings.html", "piko-settings", "popup,width=760,height=600");
 }
 
-// ---------- piko ai ----------
+/* piko ai */
 
-/* A file sent with a question. Images carry a small square thumbnail so the
-   bubble shows the picture itself — before and after the chat is reopened. */
 type AiMessageFile = {
   name: string;
   mime: string;
@@ -6688,11 +6281,8 @@ type AiMessageFile = {
 type AiMessage = {
   role: "user" | "assistant";
   text: string;
-  /** Files sent with a question, shown above the bubble. */
   files?: AiMessageFile[];
-  /** A generated picture: where it was saved, and (live session only) its data. */
   image?: { path: string; dataUrl?: string };
-  /** Files the answer carried, already written to disk. */
   artifact?: { path: string; kind: string; names: string[]; bytes: number };
 };
 type AiSession = {
@@ -6700,23 +6290,10 @@ type AiSession = {
   title: string;
   at: number;
   messages: AiMessage[];
-  /** Provider-side token usage accumulated by this chat. Optional so old
-   *  histories keep loading; missing means "not recorded", not zero. */
   usage?: { input: number; output: number };
 };
 
-function escapeHTML(str: string): string {
-  return str.replace(/[&<>'"]/g,
-    (tag) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" }[tag] || tag)
-  );
-}
-
-/* One line of markdown, already HTML-escaped. The pair rules run from longest
-   marker to shortest, and whatever asterisks are still standing afterwards are
-   bare punctuation — the * that used to end up visible in answers. */
 function inlineMarkdown(line: string): string {
-  // Markdown links first: the label keeps its own bold/italic pass below, and
-  // a raw [label](url) never reaches the reader.
   let out = line.replace(
     /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g,
     (_all, label: string, url: string) =>
@@ -6732,10 +6309,6 @@ function inlineMarkdown(line: string): string {
   return out.replace(/(^|\s)\*+/g, "$1").replace(/\*+(?=\s|$)/g, "");
 }
 
-/* Block formatting is line based: bullets and paragraphs never leak raw
-   markers, and an unmatched ** stays text instead of eating the line. */
-/* Copy and check share one button; the two icons cross-fade and rotate into
-   each other, so a successful copy reads as a morph instead of a text swap. */
 const AI_SAVE_ICON = `<svg class="ai-icon-save" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10m0 0 4-4m-4 4-4-4M5 18.5h14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
 const AI_FILE_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13.2 3.4H7.1A2.1 2.1 0 0 0 5 5.5v13a2.1 2.1 0 0 0 2.1 2.1h9.8a2.1 2.1 0 0 0 2.1-2.1V8.6l-5.2-5.2Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M13 3.6v5.2h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>`;
@@ -6773,7 +6346,7 @@ function normalizeFileTags(raw: string): string {
 
 function formatMarkdown(text: string, forStreaming = false): string {
   const normalized = normalizeFileTags(text);
-  const lines = escapeHTML(normalized.replace(/\r\n/g, "\n")).split("\n");
+  const lines = escapeHtml(normalized.replace(/\r\n/g, "\n")).split("\n");
   const blocks: string[] = [];
   let list: string[] = [];
   let listTag: "ul" | "ol" = "ul";
@@ -6787,8 +6360,6 @@ function formatMarkdown(text: string, forStreaming = false): string {
     listTag = "ul";
   };
 
-  /* Fenced code block matching rfkisctt UI reference: header with label & copy icon,
-     clean code body, and collapsible expand/collapse toggle for longer code. */
   const codeBlock = (src: string[], lang: string) => {
     let filename = "";
     if (lang && (lang.includes(".") || lang.includes("/"))) {
@@ -6801,7 +6372,6 @@ function formatMarkdown(text: string, forStreaming = false): string {
         src = src.slice(1);
       }
     }
-    // Clean any empty lines at top
     while (src.length > 0 && !src[0].trim()) {
       src = src.slice(1);
     }
@@ -6822,7 +6392,7 @@ function formatMarkdown(text: string, forStreaming = false): string {
       .replace(/&#39;/g, "'");
     const highlighted = highlightCode(unescaped, filename || lang);
 
-    return `<div class="ai-code${collapseClass}" data-lines="${totalLines}"><div class="ai-code-head"><span class="ai-code-lang">${escapeHTML(label)}</span><button class="ai-code-copy" type="button" aria-label="Copy code">${AI_COPY_ICONS}</button></div><div class="ai-code-body"><pre><code>${highlighted}</code></pre></div>${expandHtml}</div>`;
+    return `<div class="ai-code${collapseClass}" data-lines="${totalLines}"><div class="ai-code-head"><span class="ai-code-lang">${escapeHtml(label)}</span><button class="ai-code-copy" type="button" aria-label="Copy code">${AI_COPY_ICONS}</button></div><div class="ai-code-body"><pre><code>${highlighted}</code></pre></div>${expandHtml}</div>`;
   };
 
   for (const raw of lines) {
@@ -6856,8 +6426,6 @@ function formatMarkdown(text: string, forStreaming = false): string {
       continue;
     }
 
-    // A numbered line is an ordered list, not another bullet: "1. …" used to
-    // come out as a row of identical dots, which read as a plain bullet list.
     const ordered = /^\d+[.)]\s+(.*)$/.exec(line);
     const item = ordered ? null : /^[-*•+]\s+(.*)$/.exec(line);
     if (ordered || item) {
@@ -6877,8 +6445,6 @@ function formatMarkdown(text: string, forStreaming = false): string {
   return blocks.join("");
 }
 
-/* Clipboard writes fail on some WebView2 builds without a secure context, so
-   the old textarea path stays as the fallback for both copy buttons. */
 async function copyText(text: string): Promise<boolean> {
   if (!text) return false;
   try {
@@ -6916,8 +6482,6 @@ let aiClosing = false;
 let aiCloseTimer = 0;
 let aiOpenTimer = 0;
 let aiConversation: AiMessage[] = [];
-/* Follow an answer only while the reader is parked at the bottom. Scrolling up
-   (or opening History) hands the transcript back to the user. */
 let aiAutoScroll = true;
 let aiSessionMeta: { provider: string; model: string; contextWindow: number; totalTokens: number; inputTokens: number; outputTokens: number; messages: number; chatInputTokens: number; chatOutputTokens: number } | null = null;
 let aiChatUsage: { input: number; output: number } = { input: 0, output: 0 };
@@ -6925,15 +6489,12 @@ let aiTokenPopupOpen = false;
 let aiSessionId: string | null = null;
 let aiHistoryOpen = false;
 let aiSlashOpen = false;
-/* Opened by typing "/" in the compact bar rather than inside an open chat. The
-   card was only raised to make room for the list, so cancelling the command
-   has to put the bar back even when this chat already has a transcript. */
 let aiSlashFromBar = false;
 
 const AI_TOKEN_KEY = "piko:ai-tokens";
 
 interface AiDailyTokens {
-  date: string;          // "YYYY-MM-DD"
+  date: string;
   inputTokens: number;
   outputTokens: number;
   contextWindow: number;
@@ -6942,8 +6503,6 @@ interface AiDailyTokens {
 }
 
 function todayStr(): string {
-  // Local date, not UTC: a chat at 01:00 in Jakarta must still count as today,
-  // and the counters should roll over at local midnight.
   const now = new Date();
   const month = String(now.getMonth() + 1).padStart(2, "0");
   const day = String(now.getDate()).padStart(2, "0");
@@ -6964,13 +6523,15 @@ function loadDailyTokens(): AiDailyTokens {
 function saveDailyTokens(d: AiDailyTokens): void {
   try { window.localStorage.setItem(AI_TOKEN_KEY, JSON.stringify(d)); } catch { /* ignore */ }
 }
-/* The "Thinking" row that sits under the question it belongs to. */
 let aiThinkingRow: HTMLElement | null = null;
 let aiClearArmed = false;
 let aiClearTimer = 0;
 
-/* History written before attachments had thumbnails stored plain filenames.
-   Normalising on read keeps those chats loading while new ones carry previews. */
+const CHAT_STOPPED_ERR = "__PIKO_CHAT_STOPPED__";
+let chatRequestActive = false;
+let chatStopRequested = false;
+let chatStopWaiters: Array<() => void> = [];
+
 function normalizeMessageFiles(raw: unknown): AiMessageFile[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const files = raw
@@ -7018,8 +6579,6 @@ let aiSessions: AiSession[] = readAiSessions();
 
 function saveAiSessions(): void {
   try {
-    // A generated picture is stored as its path only: the base64 payload would
-    // fill localStorage within a few chats.
     const slim = aiSessions.slice(0, 40).map((session) => ({
       ...session,
       messages: session.messages.map((message) =>
@@ -7028,7 +6587,6 @@ function saveAiSessions(): void {
     }));
     window.localStorage.setItem(AI_HISTORY_KEY, JSON.stringify(slim));
   } catch {
-    /* history is a convenience; a full store only loses the oldest chats */
   }
 }
 
@@ -7036,8 +6594,6 @@ function currentAiSession(): AiSession | undefined {
   return aiSessions.find((session) => session.id === aiSessionId);
 }
 
-/* The current transcript becomes a history row on the very first message and
-   is rewritten after every answer, so closing the panel never loses a chat. */
 function syncAiSession(): void {
   if (!aiConversation.length) return;
   let session = currentAiSession();
@@ -7074,12 +6630,12 @@ function renderAiHistory(): void {
       const sessionTokens = session.usage
         ? ` · ${formatTokens(session.usage.input + session.usage.output)} tokens`
         : "";
-      return `<div class="ai-history-row${active}" data-session="${escapeHTML(session.id)}">
+      return `<div class="ai-history-row${active}" data-session="${escapeHtml(session.id)}">
         <button class="ai-history-open" type="button">
-          <span class="ai-history-title">${escapeHTML(session.title)}</span>
+          <span class="ai-history-title">${escapeHtml(session.title)}</span>
           <span class="ai-history-meta">${session.messages.length} messages${sessionTokens} · ${shortDate(session.at)}</span>
         </button>
-        <button class="ai-history-del" type="button" data-del="${escapeHTML(session.id)}" aria-label="Delete chat">${icon("close")}</button>
+        <button class="ai-history-del" type="button" data-del="${escapeHtml(session.id)}" aria-label="Delete chat">${icon("close")}</button>
       </div>`;
     })
     .join("");
@@ -7091,9 +6647,6 @@ function renderAiHistory(): void {
     ${rows || `<div class="ai-history-empty">No saved chats yet.<br/>Ask something and it will appear here.</div>`}`;
 }
 
-/* Chat ⇄ history swap: the visible view blurs/fades out first and the arriving
-   one only paints once the old one is already invisible, so the change never
-   reads as a hard cut (and works the same when the target list is still empty). */
 let aiViewSwapToken = 0;
 const AI_VIEW_OUT_MS = 150;
 
@@ -7108,8 +6661,6 @@ function showAiHistory(show: boolean): void {
     if (aiTokenPopupOpen) showAiTokenPanel(false);
     renderAiHistory();
   } else if (!aiMessages.childElementCount) {
-    // A back tap must land on the transcript, even when the panel was opened
-    // from History and no other view has repainted it yet.
     renderAiMessages();
   }
 
@@ -7122,8 +6673,6 @@ function showAiHistory(show: boolean): void {
     void incoming.offsetWidth;
     incoming.classList.add(show ? "ai-enter-history" : "ai-enter-chat");
     if (show) {
-      // Newest chat first, always: the transcript's old bottom scroll would
-      // otherwise leave the list opened on its oldest rows.
       aiCardBody.scrollTop = 0;
     } else {
       aiCardBody.scrollTop = aiCardBody.scrollHeight;
@@ -7140,42 +6689,16 @@ function showAiHistory(show: boolean): void {
   }
 
   aiHistoryBtn.classList.toggle("is-on", show);
-  // Icon-only control: the filled state is the label, so no text swap.
   aiHistoryBtn.setAttribute("aria-label", show ? "Back to chat" : "History");
   updateAiScrollBottom();
 }
 
-function getActiveSkillsAndMcpPrompt(p: Prefs): string {
-  const activeSkills = (p.skills || []).filter((s) => s.enabled);
-  const activeMcp = (p.mcpServers || []).filter((m) => m.enabled);
-  if (!activeSkills.length && !activeMcp.length) return "";
-
-  let res = "\n[ACTIVE SKILLS & MCP EXTENSIONS]\n";
-  if (activeSkills.length) {
-    for (const s of activeSkills) {
-      res += `[Skill: ${s.name}]: ${s.content.replace(/\s+/g, " ").trim()}\n`;
-    }
-  }
-  if (activeMcp.length) {
-    for (const m of activeMcp) {
-      const detail = m.command || m.url || "";
-      res += `[MCP: ${m.name} (${m.type})]: ${detail}\n`;
-    }
-  }
-  return res;
-}
-
 function pulseAiOpening(): void {
-  // No blur or fade: the card appears exactly where it is.
   window.clearTimeout(aiOpenTimer);
 }
 
-/* Back to the compact bar that reads "Ask Piko anything...". The transcript is
-   kept, so the shortcut opens the answer again; a command is a one-shot. */
 function collapseAiBar(): void {
   if (!aiExpanded) return;
-  // Same physics as every other mode change: the bar is a step of the shell's
-  // size, not a CSS curve of its own.
   const from = shellBoxForSpring();
   aiExpanded = false;
   notch.classList.remove("ai-expanded");
@@ -7189,9 +6712,6 @@ function collapseAiBar(): void {
   aiBar.hidden = false;
   aiInputInlineWrap.style.display = "none";
   aiMessages.hidden = false;
-  // Both fields, not just the bar: a "/" typed in the bar is handed to the
-  // follow-up field, and leaving it there meant the next send could pick up a
-  // command the user had already cancelled.
   aiInput.value = "";
   aiInputInline.value = "";
   updateAiFooter();
@@ -7199,19 +6719,11 @@ function collapseAiBar(): void {
   window.setTimeout(() => aiInput.focus(), 60);
 }
 
-/* Picking a command only shrinks the card while the composer is still empty
-   (see applyAiSlashCommand). Once a command has answered, the transcript stays
-   on screen: an answer that collapses itself would take the reply away from
-   the person reading it. */
-
 function expandAiCard(): void {
   aiClosing = false;
   notch.classList.remove("has-bar-attach");
   window.clearTimeout(aiCloseTimer);
   notch.classList.remove("ai-closing");
-  // Only the first message opens the card. Re-running the opening morph (and
-  // the window footprint resize) on every follow-up made the whole notch
-  // flash each time a chat was sent.
   const from = shellBoxForSpring();
   const alreadyExpanded = aiExpanded;
   aiExpanded = true;
@@ -7222,35 +6734,23 @@ function expandAiCard(): void {
   }
   aiBar.hidden = true;
   aiCard.hidden = false;
-  // The follow-up field stays put while an answer is on the way; it is only
-  // disabled, so the row never disappears under the user's hands.
   aiInputInlineWrap.style.display = "flex";
   updateAiFade();
-  // Plain size, no spring replay under words already on screen.
   window.setTimeout(updateAiFade, 460);
 }
 
-/* The transcript edges fade only when they hide more text on that side, so a
-   short chat never looks dimmed. Called after every content or size change. */
 function updateAiFade(): void {
   const max = aiCardBody.scrollHeight - aiCardBody.clientHeight;
   aiCardBody.classList.toggle("has-fade-top", aiCardBody.scrollTop > 2);
   aiCardBody.classList.toggle("has-fade-bottom", aiCardBody.scrollTop < max - 2);
 }
 
-/* The ring measures the context of this conversation, not the day's running
-   total. A day total only ever grows, so it saturates somewhere in the middle
-   of a morning and then reads 100% until midnight — which is what made it look
-   like it never reset. A window is a page: once it fills, the meter starts the
-   next page at zero, and the last fifth of every page turns amber, the last few
-   percent red, so the limit can be seen coming. */
 function updateAiTokenRing(): void {
-  const circumference = 2 * Math.PI * 8; // r=8, ~50.27
+  const circumference = 2 * Math.PI * 8;
   aiTokenRingFill.style.strokeDasharray = String(circumference.toFixed(2));
 
   const used = aiSessionMeta ? aiSessionMeta.chatInputTokens + aiSessionMeta.chatOutputTokens : 0;
   if (!aiSessionMeta || used === 0) {
-    // No data yet — empty ring
     aiTokenRingFill.style.strokeDashoffset = String(circumference.toFixed(2));
     aiTokenLabel.textContent = "0";
     aiTokenBtn.classList.remove("is-near", "is-full");
@@ -7259,7 +6759,7 @@ function updateAiTokenRing(): void {
 
   const window = aiSessionMeta.contextWindow;
   const page = window > 0 ? used % window : used;
-  const ratio = window > 0 ? Math.min(1, page / window) : 0.35; // unknown window — small fixed arc
+  const ratio = window > 0 ? Math.min(1, page / window) : 0.35;
   aiTokenRingFill.style.strokeDashoffset = String((circumference * (1 - ratio)).toFixed(2));
   aiTokenLabel.textContent = formatTokens(page);
   aiTokenBtn.classList.toggle("is-near", window > 0 && ratio >= 0.8 && ratio < 0.95);
@@ -7274,8 +6774,6 @@ function renderAiTokenPanel(): void {
     return;
   }
   const chatTotal = meta.chatInputTokens + meta.chatOutputTokens;
-  // A brand-new chat has no counted tokens yet; that is 0.0% of the window,
-  // not a missing value.
   const contextPct = meta.contextWindow > 0
     ? `${Math.min(100, (chatTotal / meta.contextWindow) * 100).toFixed(1)}%`
     : "—";
@@ -7291,7 +6789,7 @@ function renderAiTokenPanel(): void {
     { label: "Model",          value: meta.model || "Default" },
   ];
   aiTokenPanel.innerHTML = `<div class="ai-token-panel-grid">${stats.map(s =>
-    `<div class="ai-token-stat"><span class="ai-token-stat-label">${s.label}</span><span class="ai-token-stat-value">${escapeHTML(s.value)}</span></div>`
+    `<div class="ai-token-stat"><span class="ai-token-stat-label">${s.label}</span><span class="ai-token-stat-value">${escapeHtml(s.value)}</span></div>`
   ).join("")}</div>`;
 }
 
@@ -7299,7 +6797,6 @@ function showAiTokenPanel(show: boolean): void {
   aiTokenPopupOpen = show;
   if (show) {
     if (aiSlashOpen) showAiSlashPanel(false);
-    // Close history if open
     if (!aiHistory.hidden) {
       aiHistory.hidden = true;
       aiHistoryOpen = false;
@@ -7321,14 +6818,12 @@ function showAiTokenPanel(show: boolean): void {
   updateAiScrollBottom();
 }
 
-/* ---------- slash command suggestions ---------- */
+/* slash command suggestions */
 
 const DESKTOP_ONLY =
   "Live tools run inside the Piko desktop app only. Start it with `npm run tauri dev` — the plain browser preview cannot reach the web.";
 
 function slashHelpText(): string {
-  // Grouped, because 130 flat lines are a wall: the same eight headings the
-  // menu draws keep the summary readable.
   const sections = SLASH_GROUPS.map((group) => {
     const entries = SLASH_COMMANDS.filter((entry) => entry.group === group);
     if (!entries.length) return "";
@@ -7343,14 +6838,11 @@ function slashHelpText(): string {
   ].join("\n\n");
 }
 
-/* Everything a slash command can do to the notch itself. Returns true once the
-   command was answered here, so submitAi never sends it to a model. */
 async function runNotchCommand(text: string): Promise<boolean> {
   const parsed = parseSlash(text);
   if (!parsed) return false;
   const { entry, arg } = parsed;
 
-  // Local tools answer on this PC: no key, no network, no model.
   if (entry.local) {
     const out = runLocalTool(entry.cmd, arg);
     if (out === null) return false;
@@ -7433,8 +6925,6 @@ async function runNotchCommand(text: string): Promise<boolean> {
       renderTodos();
       return reply(`Done: ${item.text}`);
     }
-    // Arithmetic and colour are answered here too: both were advertised in the
-    // catalogue but had no handler, so their text went to a model instead.
     case "/calc": {
       const sum = arg.trim();
       if (!sum) return reply("Give me a sum — `/calc (18*4)+7`.");
@@ -7500,7 +6990,6 @@ async function runNotchCommand(text: string): Promise<boolean> {
       showAiTokenPanel(true);
       return true;
     default:
-      // Ask, web and the remaining helpers keep their own handlers in submitAi.
       return false;
   }
 }
@@ -7544,7 +7033,6 @@ function localTimeText(): string {
   )}`;
 }
 
-/* One colour, in the three notations people paste into CSS. */
 function colorReport(arg: string): string {
   const text = arg.trim();
   if (!text) return "Give me a colour — `/color #3d7bfd`, `/color 61 123 253`, `/color 221 65% 56%`.";
@@ -7601,18 +7089,9 @@ let aiSlashFilter = "";
 let aiSlashMatches: SlashCommand[] = SLASH_COMMANDS;
 let aiSlashInput: HTMLInputElement | null = null;
 
-/* Every glyph is drawn in its own box, and how much of that box the ink fills
-   varies: a timer ring is wide, a magnifier is not. Measuring each drawing and
-   cropping its viewBox to the ink gives all of them one optical size, without a
-   per-icon table to keep in sync. */
 function normalizeSlashIcons(root: HTMLElement): void {
   const svgs = [...root.querySelectorAll<SVGGraphicsElement>(".ai-slash-icon svg")];
   if (!svgs.length) return;
-  // Read every box first, then write every viewBox. Setting one viewBox marks
-  // the layout dirty, so measuring the next glyph forced a full re-layout of
-  // the whole 114-row list — about 7ms each, nearly a second of frozen main
-  // thread right as the shell starts its spring, which is what made the
-  // expand look like it snapped. Batched it costs well under a millisecond.
   const boxes: { side: number; cx: number; cy: number }[] = [];
   for (const svg of svgs) {
     try {
@@ -7627,7 +7106,6 @@ function normalizeSlashIcons(root: HTMLElement): void {
           : { side: 0, cx: 0, cy: 0 },
       );
     } catch {
-      /* a hidden panel has no boxes to measure */
       boxes.push({ side: 0, cx: 0, cy: 0 });
     }
   }
@@ -7650,14 +7128,9 @@ function renderAiSlashPanel(query: string): void {
     : byCommand.length
       ? byCommand
       : SLASH_COMMANDS.filter((c) => c.hint.toLowerCase().includes(q));
-  // Whatever the filter, the list keeps the catalogue's order: groups stay
-  // whole, so the captions above them still make sense.
   const rank = (entry: SlashCommand): number => SLASH_COMMANDS.indexOf(entry);
   aiSlashMatches = [...matched].sort((a, b) => rank(a) - rank(b));
   if (aiSlashActive >= aiSlashMatches.length) aiSlashActive = 0;
-  // A caption starts each group, so 130+ rows read as sections instead of one
-  // long wall, and it carries the group's count. A short result is one glance
-  // already: no captions, so five rows are not four headings.
   const counts = new Map<string, number>();
   for (const entry of aiSlashMatches) counts.set(entry.group, (counts.get(entry.group) ?? 0) + 1);
   const captions = aiSlashMatches.length > 10;
@@ -7682,12 +7155,10 @@ function renderAiSlashPanel(query: string): void {
       <span class="ai-slash-heading">Commands${aiSlashMatches.length !== SLASH_COMMANDS.length ? ` · ${aiSlashMatches.length}` : ""}</span>
       <span class="ai-slash-sub">↑↓ move · Enter pick · Esc close</span>
     </div>
-    <div class="ai-slash-list">${rows || `<div class="ai-slash-empty">No command matches “${escapeHTML(query.trim())}”</div>`}</div>`;
+    <div class="ai-slash-list">${rows || `<div class="ai-slash-empty">No command matches “${escapeHtml(query.trim())}”</div>`}</div>`;
 
   normalizeSlashIcons(aiSlashPanel);
 
-  // The list is taller than the card, and every repaint starts at the top:
-  // keep the highlighted row inside the viewport.
   const list = aiSlashPanel.querySelector<HTMLElement>(".ai-slash-list");
   const activeRow = list?.querySelector<HTMLElement>(".ai-slash-row.is-active");
   if (!list) return;
@@ -7706,8 +7177,6 @@ function renderAiSlashPanel(query: string): void {
   updateAiSlashFade();
 }
 
-/* Same edge treatment as the transcript: the list only fades on a side that
-   is really hiding another row. */
 function updateAiSlashFade(): void {
   const list = aiSlashPanel.querySelector<HTMLElement>(".ai-slash-list");
   if (!list) return;
@@ -7728,9 +7197,6 @@ function showAiSlashPanel(show: boolean, input?: HTMLInputElement): void {
     aiSlashPanel.classList.remove("ai-enter-history");
     void aiSlashPanel.offsetWidth;
     aiSlashPanel.classList.add("ai-enter-history");
-    // The list is usually painted while the panel is still hidden, where no
-    // glyph has a box yet: measure again now that it is on screen, or the icons
-    // keep their raw 24-unit viewBox and read at different sizes.
     normalizeSlashIcons(aiSlashPanel);
     window.setTimeout(updateAiSlashFade, 30);
     window.setTimeout(updateAiSlashFade, 320);
@@ -7739,26 +7205,16 @@ function showAiSlashPanel(show: boolean, input?: HTMLInputElement): void {
     if (aiHistoryOpen || aiTokenPopupOpen) return;
     aiMessages.hidden = false;
   }
-  // The list needs a taller card; the shell springs there on the same physics
-  // as every other mode and the native footprint follows, so nothing is
-  // clipped by the window edge.
   notch.classList.toggle("is-ai-slash", show);
   springShell(from);
   updateAiScrollBottom();
 }
 
-/* The menu belongs to the command word only: once an argument follows a space
-   the panel steps out of the way and the bar goes back to the transcript. */
 function syncAiSlash(value: string, input: HTMLInputElement): void {
   const match = /^\/(\S*)$/.exec(value.trimStart());
   if (!match) {
     if (aiSlashOpen) {
       showAiSlashPanel(false);
-      // The menu was opened by the composer itself, so with the slash deleted
-      // the card has nothing left to show: the compact bar is the state the
-      // user came from. That is true even when this chat already has a
-      // transcript — otherwise cancelling dropped the reader into the chat
-      // view they never asked for.
       if (!value.trim() && (aiSlashFromBar || (aiExpanded && !aiConversation.length))) {
         aiSlashFromBar = false;
         collapseAiBar();
@@ -7771,8 +7227,6 @@ function syncAiSlash(value: string, input: HTMLInputElement): void {
   if (!aiSlashOpen) showAiSlashPanel(true, input);
 }
 
-/* A long line in the one-line composer scrolls under its edges, so the hidden
-   side softens instead of cutting a letter in half. */
 function syncInputFade(input: HTMLInputElement): void {
   const overflow = input.scrollWidth - input.clientWidth;
   input.classList.toggle("has-fade-left", overflow > 1 && input.scrollLeft > 1);
@@ -7785,9 +7239,6 @@ function syncInputFade(input: HTMLInputElement): void {
 function applyAiSlashCommand(cmd: string, input: HTMLInputElement): void {
   aiSlashFromBar = false;
   showAiSlashPanel(false);
-  // With no chat on screen the big card would just be an empty box, so the
-  // composer goes back to the compact bar with the command already typed.
-  // Inside an existing chat the card stays open, as it does for follow-ups.
   if (!aiConversation.length) {
     aiInputInline.value = "";
     collapseAiBar();
@@ -7805,8 +7256,6 @@ function applyAiSlashCommand(cmd: string, input: HTMLInputElement): void {
   syncInputFade(input);
 }
 
-/* Walking the list touches two rows, not the whole panel: rebuilding it on
-   every arrow press reset the scroll and made ↑↓ jump. */
 function moveAiSlashActive(step: number): void {
   if (!aiSlashMatches.length) return;
   const list = aiSlashPanel.querySelector<HTMLElement>(".ai-slash-list");
@@ -7833,10 +7282,6 @@ function moveAiSlashActive(step: number): void {
   if (list) {
     const box = next.getBoundingClientRect();
     const frame = list.getBoundingClientRect();
-    // No smooth scrolling here. Holding ↑/↓ fires faster than a smooth scroll
-    // runs, and every keystroke restarted the animation from wherever it had
-    // reached, so the list crawled behind the highlight. The row is moved into
-    // view on the same frame the highlight lands on.
     if (box.top < frame.top + 2) {
       list.scrollTop -= frame.top - box.top - 6;
     } else if (box.bottom > frame.bottom - 2) {
@@ -7846,8 +7291,6 @@ function moveAiSlashActive(step: number): void {
   updateAiSlashFade();
 }
 
-/* Returns true when the key was consumed by the menu, so Enter picks a command
-   instead of sending a half-typed "/wea" to the model. */
 function handleAiSlashKey(event: KeyboardEvent, input: HTMLInputElement): boolean {
   if (!aiSlashOpen) return false;
   if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -7863,9 +7306,6 @@ function handleAiSlashKey(event: KeyboardEvent, input: HTMLInputElement): boolea
   return false;
 }
 
-/* Cancelling the menu: take the half-typed command out of the field and hand
-   the state back to the composer, so the next thing typed is a message rather
-   than the rest of a command. The header has always promised "Esc close". */
 function cancelAiSlash(): void {
   const field = aiSlashInput ?? aiInputInline;
   field.value = "";
@@ -7873,10 +7313,6 @@ function cancelAiSlash(): void {
   syncAiSlash("", field);
 }
 
-/* The daily store is the source of truth for token counts. Rebuilding the meta
-   from it on every paint means midnight resets the numbers by itself, a new
-   chat does not wipe today's usage, and a history chat shows the same running
-   total instead of falling back to zero. */
 function syncAiTokenMeta(): void {
   const daily = loadDailyTokens();
   const provider = normalizeProviderId(prefs.aiProvider || "google");
@@ -7894,9 +7330,6 @@ function syncAiTokenMeta(): void {
   };
 }
 
-/* OpenAI-compatible endpoints report no window at all, which used to leave the
-   panel with a dash. The common models all have a known size, so the panel can
-   still show a real limit and percentage. */
 function guessContextWindow(model: string): number {
   const m = (model || "").toLowerCase();
   if (!m) return 0;
@@ -7922,20 +7355,11 @@ function updateAiFooter(): void {
   const label = modelName ? `${providerName} · ${modelName}` : providerName;
   aiFooterModel.textContent = label;
 
-  // The footer keeps one line (the model). The running token total lives in
-  // the round ring on the right, so a second text line was redundant.
   updateAiTokenRing();
 }
 
-/* ---------- the assistant's character ----------
+/* assistant's character */
 
-   The bar and follow-up field share one status-driven character, so their
-   expressions stay in sync. */
-
-/* The bar's markup carries the canvas, but a webview only picks up a new
-   index.html on a full reload: a page loaded before the mascot existed still
-   holds the old two-dot mark, and the canvas would never mount. Building the
-   slot here means the character appears either way. */
 function botSlot(parent: HTMLElement, small = false): HTMLCanvasElement {
   parent.querySelectorAll(".ai-dots, .ai-dots-small").forEach((node) => node.remove());
   const found = parent.querySelector<HTMLCanvasElement>("canvas.ai-bot");
@@ -7947,9 +7371,6 @@ function botSlot(parent: HTMLElement, small = false): HTMLCanvasElement {
   return canvas;
 }
 
-// The character wears the shape and colour picked in Settings. The bots are
-// mounted once with the stored values, and `applyPrefs` keeps them in step when
-// the choice changes in the other window.
 const aiBots: BotView[] = [
   mountBot(botSlot(aiBar), { size: 24, shape: prefs.botShape, color: prefs.botColor }),
   mountBot(botSlot(aiInputInlineWrap, true), {
@@ -7958,7 +7379,13 @@ const aiBots: BotView[] = [
     color: prefs.botColor,
   }),
 ];
-const allBots: BotView[] = [...aiBots];
+const agentAskBot = mountBot(agentAskFace, {
+  size: 46,
+  shape: prefs.botShape,
+  form: "asking",
+  color: prefs.botColor,
+});
+const allBots: BotView[] = [...aiBots, agentAskBot];
 
 type CursorSnapshot = {
   x: number;
@@ -7970,8 +7397,6 @@ type CursorSnapshot = {
 
 function pollDesktopCursor(): void {
   if (!isTauri) return;
-  // A call that never settles must not freeze the pointer for good: after a
-  // second without an answer the next tick is allowed through.
   if (botCursorPollPending && performance.now() - botCursorPollAt < 1000) return;
   botCursorPollPending = true;
   botCursorPollAt = performance.now();
@@ -7982,9 +7407,6 @@ function pollDesktopCursor(): void {
       }
     })
     .catch((error: unknown) => {
-      // One dropped frame used to clear the interval, so the character stopped
-      // following the pointer until the app restarted. Keep polling and say so
-      // once, because the next tick usually answers.
       if (!botCursorWarned) {
         botCursorWarned = true;
         console.error("Could not read the desktop pointer for Piko AI.", error);
@@ -8003,29 +7425,23 @@ function setAiBotCursorPolling(active: boolean): void {
   botCursorTimer = window.setInterval(pollDesktopCursor, 34);
 }
 
-/** The form on screen now, so a late timer never resets a newer status. */
 let aiBotForm: BotForm = "listening";
 
-/** listening, typing, thinking, searching, running, asking, reply, success, confused, error. */
 function setAiBotForm(form: BotForm): void {
   aiBotForm = form;
-  // The collapsed bar's badge reads the same status as the assistant's face.
   notch.dataset.botState = form;
   for (const bot of allBots) bot.setForm(form);
 }
 
 function aiBotSucceeded(): void {
   setAiBotForm("success");
-  // No hop or dip: the answer is already complete on screen.
 }
 
 function aiBotFailed(): void {
   setAiBotForm("error");
-  // A short shake makes the error state legible without changing the layout.
   for (const bot of allBots) bot.gesture("shake");
 }
 
-/** Back to listening, unless a newer turn took the face over in the meantime. */
 function aiBotSettle(): void {
   window.setTimeout(() => {
     if (aiBotForm === "success" || aiBotForm === "error") setAiBotForm("listening");
@@ -8033,8 +7449,6 @@ function aiBotSettle(): void {
 }
 
 let aiTypingTimer = 0;
-/** Typing is a status of its own: it narrows while keys go down and lets go a
- *  moment after the last one, without ever cutting in on a turn in flight. */
 function markAiBotTyping(): void {
   if (aiBotForm === "thinking" || aiBotForm === "reply" || aiBotForm === "searching") return;
   setAiBotForm("typing");
@@ -8109,8 +7523,6 @@ function armClearHistory(): void {
 }
 
 function newAiChat(): void {
-  // Token data persists across new chats (resets at midnight) — only the
-  // conversation and the per-chat counter reset.
   aiTokenPopupOpen = false;
   aiTokenPanel.hidden = true;
   aiTokenBtn.classList.remove("is-on");
@@ -8130,9 +7542,6 @@ function newAiChat(): void {
   openAi();
 }
 
-/* A document tile takes the colour of its type (PDF red, sheet green, doc blue,
-   text grey) the way the Shelf draws its document cards, so a row of attachments
-   is readable without hovering each one for the filename. */
 const AI_FILE_KINDS: [RegExp, string][] = [
   [/\.pdf$/i, "pdf"],
   [/\.(xlsx?|csv|numbers)$/i, "sheet"],
@@ -8150,16 +7559,13 @@ function aiFileKind(name: string): string {
   return "file";
 }
 
-/* Attachments sit above the blue bubble. An image is just the picture: a
-   rounded 1:1 tile with no filename and no frame around it. Documents keep a
-   compact name pill. */
 function userAttachHTML(files?: AiMessageFile[]): string {
   if (!files?.length) return "";
   const tiles = files
     .map((file) =>
       file.thumb
         ? `<img class="ai-user-image" src="${file.thumb}" alt="" />`
-        : `<span class="ai-user-file is-${aiFileKind(file.name)}" title="${escapeHTML(file.name)}">${AI_FILE_ICON}</span>`,
+        : `<span class="ai-user-file is-${aiFileKind(file.name)}" title="${escapeHtml(file.name)}">${AI_FILE_ICON}</span>`,
     )
     .join("");
   return `<div class="ai-user-attach">${tiles}</div>`;
@@ -8178,19 +7584,17 @@ function renderAiMessages(animateLast = false): void {
   const last = aiConversation.length - 1;
   aiMessages.innerHTML = aiConversation
     .map((msg, index) => {
-      // Only a freshly appended message animates. Re-rendering the whole
-      // transcript used to replay every bubble, which read as a blink.
       const fresh = animateLast && index === last ? " is-new" : "";
       if (msg.role === "user") {
         const attach = userAttachHTML(msg.files);
         const bubble = msg.text.trim()
-          ? `<div class="ai-user-bubble">${escapeHTML(msg.text)}</div>`
+          ? `<div class="ai-user-bubble">${escapeHtml(msg.text)}</div>`
           : "";
         return `<div class="ai-user-row${fresh}" data-idx="${index}">
           ${attach}${bubble}
           <div class="ai-user-tools">
             <button class="ai-icon-btn ai-msg-edit" type="button" data-idx="${index}" aria-label="Edit message">${AI_EDIT_ICON}</button>
-            <button class="ai-icon-btn ai-msg-copy" type="button" data-raw="${escapeHTML(msg.text)}" aria-label="Copy message">${AI_COPY_ICONS}</button>
+            <button class="ai-icon-btn ai-msg-copy" type="button" data-raw="${escapeHtml(msg.text)}" aria-label="Copy message">${AI_COPY_ICONS}</button>
           </div>
         </div>`;
       }
@@ -8198,13 +7602,13 @@ function renderAiMessages(animateLast = false): void {
         const picture = msg.image.dataUrl
           ? `<img class="ai-bot-image" src="${msg.image.dataUrl}" alt="Generated image" />`
           : "";
-        return `<div class="ai-bot-row${fresh}" data-idx="${index}"><div class="ai-bot-msg">${picture}<span class="ai-image-caption">${escapeHTML(
+        return `<div class="ai-bot-row${fresh}" data-idx="${index}"><div class="ai-bot-msg">${picture}<span class="ai-image-caption">${escapeHtml(
           msg.image.path,
         )}</span></div></div>`;
       }
       return `<div class="ai-bot-row${fresh}" data-idx="${index}"><div class="ai-bot-msg">${formatMarkdown(
         msg.text,
-      )}</div>${msg.artifact ? artifactCard(msg.artifact) : ""}<div class="ai-msg-tools"><button class="ai-icon-btn ai-msg-refresh" type="button" data-idx="${index}" aria-label="Regenerate output">${AI_REFRESH_ICON}</button><button class="ai-icon-btn ai-msg-copy" type="button" data-raw="${escapeHTML(msg.text)}" aria-label="Copy message">${AI_COPY_ICONS}</button><button class="ai-icon-btn ai-msg-save" type="button" data-raw="${escapeHTML(msg.text)}" aria-label="Save answer">${AI_SAVE_ICON}</button></div></div>`;
+      )}</div>${msg.artifact ? artifactCard(msg.artifact) : ""}<div class="ai-msg-tools"><button class="ai-icon-btn ai-msg-refresh" type="button" data-idx="${index}" aria-label="Regenerate output">${AI_REFRESH_ICON}</button><button class="ai-icon-btn ai-msg-copy" type="button" data-raw="${escapeHtml(msg.text)}" aria-label="Copy message">${AI_COPY_ICONS}</button><button class="ai-icon-btn ai-msg-save" type="button" data-raw="${escapeHtml(msg.text)}" aria-label="Save answer">${AI_SAVE_ICON}</button></div></div>`;
     })
     .join("");
 
@@ -8213,12 +7617,6 @@ function renderAiMessages(animateLast = false): void {
   updateAiScrollBottom();
 }
 
-/* The thinking line belongs to the question, so it renders as the next row in
-   the transcript instead of a spinner in the card header. */
-/* The activity card wears what the turn is doing, not just a line of text: the
-   orb spins in the phase's colour, the label shimmers, and a rail sweeps while
-   the model is still working. Each phase is one of the things a turn can be
-   doing, so a retry or a live lookup never looks like plain "thinking". */
 type AiActKind = "thinking" | "searching" | "reading" | "tool" | "retry" | "image";
 
 function aiActivityKind(label: string): AiActKind {
@@ -8231,8 +7629,6 @@ function aiActivityKind(label: string): AiActKind {
 }
 
 function showAiThinking(label: string, noteText = ""): void {
-  // The bot wears the work: reading for a lookup, running for a system check,
-  // thinking when it is simply waiting on the model.
   setAiBotForm(
     /search|look|fetch|web|brows/i.test(label)
       ? "searching"
@@ -8243,9 +7639,6 @@ function showAiThinking(label: string, noteText = ""): void {
   if (!aiThinkingRow || !aiThinkingRow.isConnected) {
     const row = document.createElement("div");
     row.className = "ai-bot-row ai-thinking-row is-new";
-    // A soonish pixel loader and one shimmering line, the way a reasoning model
-    // shows it: no card, no rail — the dots moving is the whole status. Every
-    // phase uses the same 3×3 field of nine blocks.
     row.innerHTML = `<div class="ai-activity" data-kind="thinking"></div>`;
     const card = row.querySelector<HTMLElement>(".ai-activity");
     if (card) {
@@ -8254,6 +7647,14 @@ function showAiThinking(label: string, noteText = ""): void {
       copy.className = "ai-act-copy";
       copy.innerHTML = `<span class="ai-act-label"></span><span class="ai-act-note" hidden></span>`;
       card.appendChild(copy);
+      const stop = document.createElement("button");
+      stop.type = "button";
+      stop.className = "ai-act-stop";
+      stop.dataset.chatStop = "";
+      stop.textContent = "Stop";
+      stop.hidden = !chatRequestActive;
+      stop.addEventListener("click", stopChatRequest);
+      card.appendChild(stop);
     }
     if (aiMessages.querySelector(".ai-empty")) aiMessages.innerHTML = "";
     aiMessages.appendChild(row);
@@ -8269,8 +7670,6 @@ function showAiThinking(label: string, noteText = ""): void {
   }
   const text = aiThinkingRow.querySelector(".ai-act-label");
   if (text) text.textContent = label;
-  // The technical detail (model, attempt) rides under the human sentence so
-  // "connecting (1/4)" is never the whole story on screen.
   const note = aiThinkingRow.querySelector<HTMLElement>(".ai-act-note");
   if (note) {
     note.textContent = noteText;
@@ -8285,9 +7684,137 @@ function hideAiThinking(): void {
   aiThinkingRow = null;
 }
 
-/* Sending a message only appends its bubble. Rebuilding the whole transcript
-   on every turn repainted every bubble and made the panel look like it
-   blinked. */
+function setChatStopButton(visible: boolean): void {
+  const button = aiThinkingRow?.querySelector<HTMLElement>("[data-chat-stop]");
+  if (button) button.hidden = !visible;
+}
+
+function stopChatRequest(): void {
+  if (!chatRequestActive) return;
+  chatStopRequested = true;
+  for (const wake of chatStopWaiters.splice(0)) wake();
+  setChatStopButton(false);
+  if (aiThinkingRow) {
+    const label = aiThinkingRow.querySelector(".ai-act-label");
+    if (label) label.textContent = "Stopping…";
+    const note = aiThinkingRow.querySelector<HTMLElement>(".ai-act-note");
+    if (note) note.hidden = true;
+  }
+}
+
+function beginChatRequest(): void {
+  chatRequestActive = true;
+  chatStopRequested = false;
+  setChatStopButton(true);
+}
+
+function endChatRequest(): void {
+  chatRequestActive = false;
+  chatStopRequested = false;
+  chatStopWaiters = [];
+  setChatStopButton(false);
+}
+
+function raceChatStop<T>(promise: Promise<T>): Promise<T> {
+  if (chatStopRequested) return Promise.reject(new Error(CHAT_STOPPED_ERR));
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const onStop = () => {
+      if (settled) return;
+      settled = true;
+      reject(new Error(CHAT_STOPPED_ERR));
+    };
+    chatStopWaiters.push(onStop);
+    promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        chatStopWaiters = chatStopWaiters.filter((fn) => fn !== onStop);
+        resolve(value);
+      },
+      (error) => {
+        if (settled) return;
+        settled = true;
+        chatStopWaiters = chatStopWaiters.filter((fn) => fn !== onStop);
+        reject(error);
+      },
+    );
+  });
+}
+
+function offerFreeModelRetry(
+  errorMsg: AiMessage,
+  question: string,
+  files: AiAttachment[],
+  tried: { value: string }[],
+): void {
+  const provider = normalizeProviderId(prefs.aiProvider || "google");
+  const current = prefs.aiModel;
+  const free = (AI_FALLBACK_MODELS[provider] ?? [])
+    .filter((entry) => entry.value && entry.value !== current && isFreeModel(provider, entry.value));
+  const triedValues = new Set(tried.map((entry) => entry.value));
+  free.sort(
+    (a, b) => Number(triedValues.has(a.value)) - Number(triedValues.has(b.value)),
+  );
+
+  const errorRow =
+    aiMessages.lastElementChild instanceof HTMLElement &&
+    aiMessages.lastElementChild.classList.contains("ai-bot-row")
+      ? aiMessages.lastElementChild
+      : null;
+
+  const row = document.createElement("div");
+  row.className = "ai-bot-row ai-model-picks is-new";
+  const body = document.createElement("div");
+  body.className = "ai-model-picks-body";
+  const kicker = document.createElement("span");
+  kicker.className = "ai-model-picks-kicker";
+  kicker.textContent = "Free models";
+  const note = document.createElement("span");
+  note.className = "ai-model-picks-note";
+  note.textContent = free.length
+    ? "Every free model here is busy. Pick one and Piko retries the same question with it."
+    : "No other free model on this provider. Try again in a minute, or switch provider in Settings.";
+  body.append(kicker, note);
+
+  const actions = document.createElement("div");
+  actions.className = "ai-model-picks-actions";
+  for (const option of free.slice(0, 4)) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "ai-model-pick";
+    button.textContent = option.label;
+    button.addEventListener("click", () => {
+      const index = aiConversation.indexOf(errorMsg);
+      if (index >= 0) aiConversation.splice(index, 1);
+      errorRow?.remove();
+      row.remove();
+      prefs = { ...prefs, aiModel: option.value };
+      writePrefs(prefs);
+      updateAiFooter();
+      if (files.length) pendingAttachments = files.slice();
+      syncAiSession();
+      void submitAi(question, true);
+    });
+    actions.appendChild(button);
+  }
+  if (!free.length) {
+    const settings = document.createElement("button");
+    settings.type = "button";
+    settings.className = "ai-model-pick";
+    settings.textContent = "Open Settings";
+    settings.addEventListener("click", () => {
+      row.remove();
+      void openSettingsWindow();
+    });
+    actions.appendChild(settings);
+  }
+  row.append(body, actions);
+  aiMessages.appendChild(row);
+  scrollAiToBottom();
+  updateAiFade();
+}
+
 function appendAiMessage(msg: AiMessage, onDone?: () => void, fast = false): void {
   if (aiMessages.querySelector(".ai-empty")) aiMessages.innerHTML = "";
   if (msg.role === "assistant") hideAiThinking();
@@ -8312,7 +7839,7 @@ function appendAiMessage(msg: AiMessage, onDone?: () => void, fast = false): voi
     }
     const tools = document.createElement("div");
     tools.className = "ai-user-tools";
-    tools.innerHTML = `<button class="ai-icon-btn ai-msg-edit" type="button" data-idx="${curIdx}" aria-label="Edit message">${AI_EDIT_ICON}</button><button class="ai-icon-btn ai-msg-copy" type="button" data-raw="${escapeHTML(msg.text)}" aria-label="Copy message">${AI_COPY_ICONS}</button>`;
+    tools.innerHTML = `<button class="ai-icon-btn ai-msg-edit" type="button" data-idx="${curIdx}" aria-label="Edit message">${AI_EDIT_ICON}</button><button class="ai-icon-btn ai-msg-copy" type="button" data-raw="${escapeHtml(msg.text)}" aria-label="Copy message">${AI_COPY_ICONS}</button>`;
     node.appendChild(tools);
   } else {
     node = document.createElement("div");
@@ -8375,9 +7902,6 @@ function appendAiMessage(msg: AiMessage, onDone?: () => void, fast = false): voi
   aiMessages.appendChild(node);
   if (msg.role === "assistant") {
     if (bubble && msg.text.trim()) {
-      // Local answers are already finished text, but they still type themselves
-      // in like every other reply — just at a quicker cadence, since a command
-      // list can be a page long.
       streamAiAnswer(bubble, msg.text, onDone, fast && !msg.image);
     } else {
       if (bubble) bubble.classList.add("is-plain");
@@ -8404,7 +7928,7 @@ function startEditAiMessage(index: number): void {
   row.classList.add("is-editing");
   row.innerHTML = `
     <div class="ai-edit-box">
-      <textarea class="ai-edit-textarea" rows="2">${escapeHTML(msg.text)}</textarea>
+      <textarea class="ai-edit-textarea" rows="2">${escapeHtml(msg.text)}</textarea>
       <div class="ai-edit-actions">
         <button class="ai-edit-cancel" type="button">Cancel</button>
         <button class="ai-edit-submit" type="button">Send Again</button>
@@ -8460,8 +7984,6 @@ function aiCardAtBottom(): boolean {
   return aiCardBody.scrollHeight - aiCardBody.scrollTop - aiCardBody.clientHeight < 48;
 }
 
-/* One place for every "scroll to the newest line" call: History, the command
-   list and a user who scrolled up all keep their own scroll position. */
 function scrollAiToBottom(force = false): void {
   if (aiHistoryOpen || aiSlashOpen || aiTokenPopupOpen) return;
   if (!force && !aiAutoScroll) return;
@@ -8485,23 +8007,13 @@ function updateAiScrollBottom(): void {
   }
 }
 
-/* The answer types itself in a few characters at a time. Markdown markers are
-   stripped while typing, and the formatted version lands when the last chunk
-   does. */
-/* Streams the AI answer with a subtle color settle
-   while keeping all markdown (bold, code blocks, lists, headings) perfectly intact.
-   The bubble grows dynamically with the text, code blocks stream smoothly without
-   premature expand buttons, and finish leaves the DOM intact with ZERO blinking. */
 function streamAiAnswer(
   bubble: HTMLElement,
   raw: string,
   onFinish?: () => void,
   fast = false,
 ): void {
-  // Reading its answer out is its own face, not the thinking one.
   setAiBotForm("reply");
-  // "Reduce motion" is the only switch that skips the reveal: the answer then
-  // lands whole. Everything else types itself out, block by block.
   if (prefs.reduceMotion || !raw.trim()) {
     bubble.classList.remove("is-streaming");
     bubble.innerHTML = formatMarkdown(raw, false);
@@ -8513,11 +8025,9 @@ function streamAiAnswer(
     return;
   }
 
-  // 1. Render markdown for streaming (without premature expand buttons)
   bubble.innerHTML = formatMarkdown(raw, true);
   bubble.classList.add("is-streaming");
 
-  // 2. Identify top-level blocks (<p>, <ul>, <div class="ai-code">, <h4>, etc.)
   const blocks = Array.from(bubble.children) as HTMLElement[];
   if (!blocks.length) {
     bubble.classList.remove("is-streaming");
@@ -8537,7 +8047,6 @@ function streamAiAnswer(
 
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i];
-    // Start hidden so the bubble background only grows as each block is reached!
     block.style.display = i === 0 ? "" : "none";
     block.style.opacity = i === 0 ? "1" : "0";
     block.style.transition = "opacity 160ms ease";
@@ -8566,7 +8075,6 @@ function streamAiAnswer(
     }
   }
 
-  // If no streamable text was found, show all blocks and finish
   if (!targets.length) {
     for (const b of blocks) {
       b.style.display = "";
@@ -8577,7 +8085,6 @@ function streamAiAnswer(
     return;
   }
 
-  // 3. Build queue of chunks across all targets
   interface ChunkTask {
     parent: Node;
     placeholder: Text;
@@ -8610,23 +8117,19 @@ function streamAiAnswer(
   const finish = () => {
     if (done) return;
     done = true;
-    // The last chunk landed: it smiles, hops, and the bar dips with it.
     aiBotSucceeded();
     bubble.removeEventListener("click", finish);
     bubble.classList.remove("is-streaming");
 
-    // Make sure all blocks are visible and opaque
     for (const b of Array.from(bubble.children) as HTMLElement[]) {
       b.style.display = "";
       b.style.opacity = "1";
     }
 
-    // Remove streaming animation cleanly without rewriting innerHTML (NO BLINKING!)
     bubble.querySelectorAll(".stream").forEach((span) => {
       span.classList.remove("stream");
     });
 
-    // NOW that streaming is complete, if any code block has >10 lines, add the expand button!
     bubble.querySelectorAll<HTMLElement>(".ai-code").forEach((codeCard) => {
       const lines = Number(codeCard.dataset.lines || "0");
       if (lines > 10 && !codeCard.querySelector(".ai-code-expand")) {
@@ -8657,14 +8160,12 @@ function streamAiAnswer(
     const task = queue[stepIdx];
     stepIdx++;
 
-    // Reveal block smoothly when typing reaches it
     if (task.block !== activeBlock) {
       activeBlock = task.block;
       activeBlock.style.display = "";
       activeBlock.style.opacity = "1";
     }
 
-    // Append glowing stream chunk with user's signature .stream class
     const span = document.createElement("span");
     span.className = "stream";    span.textContent = task.chunk;
     task.parent.insertBefore(span, task.placeholder);
@@ -8674,7 +8175,6 @@ function streamAiAnswer(
     updateAiFade();
     updateAiScrollBottom();
 
-    // Cadence interval: 15 + Math.random() * 20 ms, tighter for local answers.
     window.setTimeout(tick, fast ? 7 + Math.random() * 9 : 15 + Math.random() * 20);
   }
 
@@ -8715,8 +8215,6 @@ function openAi(query = ""): void {
 }
 
 function finishCloseAi(): void {
-  // A permission card cannot be answered once its panel is gone, so closing
-  // the card stops the run instead of leaving an invisible agent waiting.
   agentPendingPermission?.("stop");
   const from = shellBoxForSpring();
   aiClosing = false;
@@ -8737,8 +8235,6 @@ function finishCloseAi(): void {
   springShell(from);
 }
 
-/* Closing runs the same blur-morph as the rest of the notch: the surface
-   fades and defocuses while the shell shrinks, then the mode flips. */
 function closeAi(): void {
   if (mode !== "ai" || aiClosing) return;
   window.clearTimeout(aiCloseTimer);
@@ -8749,8 +8245,6 @@ function closeAi(): void {
   finishCloseAi();
 }
 
-/* No model to call in the browser demo, so the canned answer follows the same
-   rule the real prompt sends: reply in whatever language was typed. */
 function demoAiReply(question: string, label: string): string {
   const indonesian =
     /\b(yang|dan|tidak|gak|nggak|apa|bagaimana|gimana|saya|aku|kamu|tolong|bisa|sudah|belum|kalau|buat|itu|ini)\b/i.test(
@@ -8761,8 +8255,6 @@ function demoAiReply(question: string, label: string): string {
     : `Piko AI demo reply (${label}): The AI panel works. Add an API key in Settings for live answers.`;
 }
 
-/* While the user types "1.200 + 45 =" or "100usd to idr=", the answer is
-   already known: show it as a chip so Enter is a formality, never a wait. */
 let calcHintTimer = 0;
 let calcHintSeq = 0;
 
@@ -8791,8 +8283,6 @@ function previewCalc(value: string): void {
       return;
     }
     const flat = local.text.replace(/\*\*/g, "").replace(/_/g, "").split("\n")[0].trim();
-    // The user already typed the "=", so the chip is only the value — no second
-    // equals sign and no ellipsis: a long number is shown whole.
     const value = flat.replace(/^[^=]*=\s*/, "").trim();
     aiCalcHint.textContent = value;
     aiCalcHint.dataset.value = value;
@@ -8800,8 +8290,6 @@ function previewCalc(value: string): void {
     aiCalcHint.hidden = false;
   }, 110);
 }
-
-/* ---------- In-notch Translate (Morphs seamlessly inside Ask Piko) ---------- */
 
 const aiTrSrcText = el<HTMLTextAreaElement>("ai-tr-src-text");
 const aiTrOutText = el<HTMLDivElement>("ai-tr-out-text");
@@ -8812,8 +8300,6 @@ const aiTrSrcLabel = el<HTMLSpanElement>("ai-tr-src-label");
 const aiTrTgtPill = el<HTMLDivElement>("ai-tr-tgt-pill");
 const aiTrTgtLabel = el<HTMLSpanElement>("ai-tr-tgt-label");
 const aiTrCopy = el<HTMLButtonElement>("ai-tr-copy");
-// ai-tr-status and tr-close were removed from the translate page (headerless
-// layout); use nullable lookups so the runtime never throws on missing nodes.
 const aiTrStatus = document.getElementById("ai-tr-status") as HTMLSpanElement | null;
 const aiTrSrcPrev = el<HTMLButtonElement>("ai-tr-src-prev");
 const aiTrSrcNext = el<HTMLButtonElement>("ai-tr-src-next");
@@ -8836,11 +8322,8 @@ let trDetected = "en";
 let trReqSeq = 0;
 let trAutoTimer = 0;
 let trDropdownTarget: "source" | "target" = "source";
-/** Arrow-key cursor inside the open list; null while the dropdown is closed. */
 let trActiveItem: HTMLElement | null = null;
 
-/* The list is a two-column grid with a code badge per row; the search box
-   drives it, and an arrow-key cursor rides on top of the chosen value. */
 function renderTrDropdown(filter = ""): void {
   aiTrDropdownList.innerHTML = "";
   const query = filter.toLowerCase().trim();
@@ -8886,8 +8369,6 @@ function renderTrDropdown(filter = ""): void {
     aiTrDropdownList.appendChild(btn);
   }
 
-  // Open on the language already in the pill instead of at the top of the
-  // list: the answer the user came for is usually the current one.
   const selected = aiTrDropdownList.querySelector<HTMLElement>(".is-selected");
   setActiveTrItem(selected ?? (aiTrDropdownList.firstElementChild as HTMLElement | null));
 }
@@ -8901,8 +8382,6 @@ function setActiveTrItem(node: HTMLElement | null): void {
 }
 
 function openTrDropdown(target: "source" | "target"): void {
-  // Clicking the pill that is already open closes it — a dropdown that can
-  // only be dismissed with its ✕ feels broken.
   if (!aiTrDropdown.hidden && trDropdownTarget === target) {
     closeTrDropdown();
     return;
@@ -8983,13 +8462,11 @@ function swapTrLanguages(): void {
 function updateTrDetected(): void {
   const text = aiTrSrcText.value.trim();
   if (!text) {
-    // No input yet — reset detected so pill shows plain "Detect language"
     trDetected = "";
     paintTrLanguages();
     return;
   }
   trDetected = detectLanguage(text).code;
-  // Auto-recommend: if target matches detected language, flip to the other
   if (trSourceMode === "auto" && trDetected === trTargetCode) {
     trTargetCode = trDetected === "id" ? "en" : "id";
   }
@@ -9126,9 +8603,6 @@ async function copyTrTranslation(): Promise<void> {
   }, 1400);
 }
 
-/* Translate is its own tab now: it opens the notch on that page instead of
-   borrowing the AI card. A seed (from /translate or the OCR hand-off) lands in
-   the source pane, ready to translate. */
 function openAiTranslate(seed?: string): void {
   const from = shellBox();
   if (mode !== "open") {
@@ -9137,15 +8611,12 @@ function openAiTranslate(seed?: string): void {
   } else if (!translateReturnMode) {
     translateReturnMode = "open";
   }
-  // Remember the tab we came from: translate is a sub-view, so leaving it
-  // should put the shell back where the user was, not at an older page.
   if (page !== TRANSLATE_PAGE) translateReturnPage = page;
   setPage(TRANSLATE_PAGE, false);
   const query = seed !== undefined ? seed : "";
   if (query) {
     setTrSource(query);
   } else {
-    // Reset detected language so pill shows "Detect language" not "English"
     trDetected = "";
     aiTrSrcText.value = "";
     updateTrCount();
@@ -9153,8 +8624,6 @@ function openAiTranslate(seed?: string): void {
     setTrStatus("");
     paintTrLanguages();
     window.setTimeout(() => {
-      // The surface clips, it never scrolls: focusing must not nudge the whole
-      // translate page up inside the notch.
       aiTrSrcText.focus({ preventScroll: true });
       surface.scrollTop = 0;
     }, 260);
@@ -9162,16 +8631,13 @@ function openAiTranslate(seed?: string): void {
   springShell(from);
 }
 
-/* ---------- attachments ---------- */
+/* attachments */
 
 type AiAttachment = {
   name: string;
   mime: string;
-  /** Base64 for images; the extracted text for documents. */
   data: string;
-  /** Full preview for the composer chip. */
   preview?: string;
-  /** Small square crop kept on the chat bubble and in saved history. */
   thumb?: string;
 };
 
@@ -9188,9 +8654,6 @@ function flashFooterTip(text: string): void {
   attachTipTimer = window.setTimeout(() => updateAiFooter(), 3400);
 }
 
-/* One square crop for every image attachment. The chat bubble and the saved
-   history both use it, so a sent picture is still a picture on the next open
-   without keeping the full-resolution payload in localStorage. */
 async function makeAttachmentThumb(dataUrl: string): Promise<string> {
   try {
     const image = await new Promise<HTMLImageElement>((resolve, reject) => {
@@ -9236,8 +8699,6 @@ function renderAttachChips(): void {
       thumb.alt = "";
       chip.appendChild(thumb);
     } else {
-      // One square tile, same as the Shelf: a file glyph, never the filename
-      // or an "XLS" label crammed into the bar. The glyph is tinted by type.
       const glyph = document.createElement("span");
       glyph.className = `ai-chip-icon is-${aiFileKind(file.name)}`;
       glyph.innerHTML = AI_FILE_ICON;
@@ -9261,8 +8722,6 @@ function renderAttachChips(): void {
     aiAttachRow.appendChild(createChip(file));
     aiBarAttachRow.appendChild(createChip(file));
   }
-  // The compact bar grows by its tile row; a class does this instead of :has()
-  // so an older WebView2 cannot leave the chip hanging off the bottom edge.
   notch.classList.toggle("has-bar-attach", count > 0 && !aiExpanded);
   updateFootprint();
 }
@@ -9319,8 +8778,6 @@ function clearAttachments(): void {
   renderAttachChips();
 }
 
-/* Spreadsheets are turned into CSV text here, in the page: the model only ever
-   sees text, and nothing about the workbook is uploaded beyond what it holds. */
 async function readAttachment(file: File): Promise<AiAttachment | null> {
   const lower = file.name.toLowerCase();
   if (file.type.startsWith("image/")) {
@@ -9383,8 +8840,6 @@ async function addFiles(files: FileList | null): Promise<void> {
   (aiInput.value ? aiInputInline : aiInput).focus();
 }
 
-/* Documents ride along inside the prompt, fenced so the model can tell where
-   the user's question ends and the file begins. */
 function attachmentsPrompt(files: AiAttachment[]): string {
   const docs = files.filter((file) => !file.mime.startsWith("image/"));
   if (!docs.length) return "";
@@ -9393,17 +8848,13 @@ function attachmentsPrompt(files: AiAttachment[]): string {
     .join("");
 }
 
-/* ---------- image generation ---------- */
+/* image generation */
 
 function lastUserWords(): string {
   const last = [...aiConversation].reverse().find((message) => message.role === "user");
   return (last?.text ?? "piko-answer").replace(/^🎨\s*/, "");
 }
 
-/* Image models are not the chat models: asking `gemini-3.5-flash` to draw is
-   a hard failure. Each provider that can draw is mapped to its picture model
-   here, and `/image` switches to it for that one request instead of changing
-   the model the next question will use. */
 const IMAGE_MODELS: Record<string, string> = {
   google: "gemini-2.5-flash-image",
   openai: "gpt-image-1",
@@ -9430,8 +8881,6 @@ async function generateImageAnswer(prompt: string): Promise<void> {
 
   try {
     if (!isTauri) throw new Error("Image generation only runs in the Piko app.");
-    // The chat model would refuse to draw, so the picture model is picked by
-    // the Rust side per provider (gemini-2.5-flash-image, gpt-image-1, ...).
     const image = await invoke<{ path: string; dataUrl: string }>("generate_image", {
       provider,
       apiKey: prefs.aiApiKey || "",
@@ -9470,14 +8919,7 @@ Image models are picked automatically for /image: Gemini gemini-2.5-flash-image,
   }
 }
 
-/* ---------- files inside an answer ----------
-
-   The model is told to wrap every file it writes as
-     <<<FILE src/App.tsx>>>
-     …content…
-     <<<END>>>
-   so the bubble can be more than a wall of code: the text stays as the
-   explanation, and the files become one card that really exists on disk. */
+/* files inside an answer */
 
 type OutFile = { path: string; content: string };
 
@@ -9485,13 +8927,11 @@ function parseAnswerFiles(raw: string): { text: string; files: OutFile[] } {
   const files: OutFile[] = [];
   const seenNames = new Set<string>();
 
-  // 1. Check for explicit <<<FILE path>>> blocks (even unclosed!)
   const fileBlockRegex = /(?:```[a-zA-Z0-9_-]*\r?\n)?<<<FILE\s+([^\n>]+?)\s*>>>\r?\n([\s\S]*?)(?:<<<END\s*(?:FILE\s*)?>>>|```|$)/gi;
   let match: RegExpExecArray | null;
 
   while ((match = fileBlockRegex.exec(raw)) !== null) {
     const cleanName = match[1].trim();
-    // Strip any artificial comment lines containing '# filename:' or similar from body
     let content = match[2].replace(/^[/#*<! -]*(?:filename|file|name)?[: ]*[^\n]+\r?\n/i, "");
     content = content.replace(/\s+$/, "") + "\n";
     if (cleanName && content.trim()) {
@@ -9509,10 +8949,6 @@ function parseAnswerFiles(raw: string): { text: string; files: OutFile[] } {
     })
     .trim();
 
-  /* 2. A fenced block only becomes a file when it names one: either the info
-     string is a path (`tsx:src/App.tsx`) or its first lines carry a filename
-     comment. A plain snippet stays code in the bubble — no more answers
-     silently turning into main.txt in Downloads. */
   if (!files.length) {
     const codeBlockRegex = /```([a-zA-Z0-9_./-]*)\r?\n([\s\S]*?)```/g;
     let fileIdx = 1;
@@ -9537,7 +8973,6 @@ function parseAnswerFiles(raw: string): { text: string; files: OutFile[] } {
       }
       if (!fileName) continue;
 
-      // Strip the filename comment line if present
       codeBody = codeBody.replace(/^[/#*<! -]*(?:filename|file|name)?[: ]*[^\n]+\r?\n/i, "");
 
       let uniqueName = fileName;
@@ -9563,14 +8998,12 @@ async function saveAnswerFiles(files: OutFile[]): Promise<AiMessage["artifact"]>
     if (!cleanContent) continue;
     let path = f.path;
 
-    // Convert CSV or any tabular text intended for spreadsheet into real Excel (.xlsx)
     const lowerPath = path.toLowerCase();
     const isSpreadsheet = lowerPath.endsWith(".xlsx") || lowerPath.endsWith(".xls") || lowerPath.endsWith(".csv");
 
     if (isSpreadsheet) {
       try {
         const XLSX = await import("xlsx");
-        // Parse CSV/text lines into worksheet table
         const wb = XLSX.read(cleanContent, { type: "string" });
         const b64 = XLSX.write(wb, { bookType: "xlsx", type: "base64" });
         if (b64) {
@@ -9607,13 +9040,13 @@ function artifactCard(artifact: NonNullable<AiMessage["artifact"]>): string {
     artifact.kind === "zip"
       ? `${artifact.names.length} file dibundel jadi satu .zip`
       : artifact.names[0] ?? name;
-  return `<button class="ai-artifact" type="button" data-path="${escapeHTML(
+  return `<button class="ai-artifact" type="button" data-path="${escapeHtml(
     artifact.path,
   )}">
     <span class="ai-artifact-glyph" aria-hidden="true">${AI_FILE_ICON}</span>
-    <span class="ai-artifact-copy"><span class="ai-artifact-name">${escapeHTML(
+    <span class="ai-artifact-copy"><span class="ai-artifact-name">${escapeHtml(
       name,
-    )}</span><span class="ai-artifact-meta">${escapeHTML(label)} · ${kb} KB</span></span>
+    )}</span><span class="ai-artifact-meta">${escapeHtml(label)} · ${kb} KB</span></span>
     <span class="ai-artifact-open" aria-hidden="true">${AI_FOLDER_ICON}</span>
   </button>`;
 }
@@ -9636,7 +9069,7 @@ async function saveAnswer(text: string): Promise<void> {
   }
 }
 
-/* ---------- live web tools ---------- */
+/* live web tools */
 
 type WebHit = { title: string; url: string; snippet: string };
 
@@ -9691,8 +9124,6 @@ async function runWebRequest(request: WebToolRequest): Promise<string> {
   }
 }
 
-/** A model that wants a tool answers with a bare JSON object; anything else is
- *  a real answer. Tolerate a fenced block because some models add one. */
 function parseWebToolRequest(text: string): WebToolRequest | null {
   const cleaned = text
     .trim()
@@ -9715,7 +9146,6 @@ function parseWebToolRequest(text: string): WebToolRequest | null {
   }
 }
 
-/* One short local turn: the question, the answer, no model and no waiting. */
 function answerLocally(q: string, text: string): void {
   clearCalcHint();
   expandAiCard();
@@ -9743,26 +9173,20 @@ function extractWeatherPlace(text: string): string {
       .slice(0, 4)
       .join(" ");
 
-  // "weather in Jakarta", "temperature for Surabaya"
   const afterPreposition = text.match(/\b(?:di|in|at|untuk|for|around|near)\s+([A-Za-zÀ-ÿ.'’\- ]{2,48})/i);
   if (afterPreposition) {
     const place = clean(afterPreposition[1]);
     if (place) return place;
   }
-  // "weather Jakarta" — a bare place name after the intent word also works.
   const afterIntent = text.match(
     /\b(?:cuaca|weather|suhu|temperature|forecast|prakiraan)\s+(?:di\s+|in\s+|at\s+)?([A-Za-zÀ-ÿ.'’\- ]{2,48})/i,
   );
   return afterIntent ? clean(afterIntent[1]) : "";
 }
 
-/** Pre-fetch the obvious live questions before the model speaks. This keeps
- *  weather/prices/search working even when a model ignores the tool protocol. */
 const ADDRESS_RE =
   /\b((?:https?:\/\/)?(?:[a-z0-9-]+\.)+(?:com|id|net|org|io|dev|co|ai|app|xyz|me|info|gov|edu|sch|tv|news|site|store|online|my|sg|uk|jp|de|fr|us|ly|gg|sh|to|cc|link|page|blog|design|tech|space|website|cloud)(?::\d{2,5})?(?:\/[^\s<>"')]*)?)/i;
 
-/// A bare domain is a link too: "cek google.com" reads google.com instead of
-/// searching for the words.
 function extractAddress(text: string): string {
   const match = ADDRESS_RE.exec(text);
   return match ? match[1] : "";
@@ -9804,7 +9228,6 @@ async function collectLiveWebContext(q: string): Promise<string> {
     return `\n\n[LIVE WEB DATA — fetched just now]\n${sections.join("\n\n")}`;
   }
 
-  // Any address in the question — full link or bare domain — is read first.
   const address = extractAddress(q);
   if (address) {
     await add("Reading the page…", () => invoke<string>("fetch_web_page", { url: address }));
@@ -9828,7 +9251,6 @@ async function collectLiveWebContext(q: string): Promise<string> {
     await add("Reading the latest headlines…", () => invoke<string>("web_news", { query: q }));
   }
 
-  // "Search the web" / "browse" / "latest" with no more specific tool.
   if (
     sections.length === 0 &&
     /\b(cari|carikan|search|google|browse|browsing|internet|terbaru|latest|terkini|hari ini|today|current|sekarang|siapa|who is|what is|berapa)\b/i.test(
@@ -9847,10 +9269,8 @@ async function collectLiveWebContext(q: string): Promise<string> {
   return `\n\n[LIVE WEB DATA — fetched just now from the internet]\nUse this data in the answer. If sources are listed, name the useful one briefly; never invent a fact the block does not support.\n\n${sections.join("\n\n")}`;
 }
 
-/* ---------- commands that read a public API ---------- */
+/* commands that read a public API */
 
-/* One timeout-bounded JSON GET. A command that hangs must not leave the
-   "Checking…" row spinning forever. */
 async function fetchJson<T>(url: string, timeout = 10_000): Promise<T> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeout);
@@ -9898,7 +9318,6 @@ async function wikiText(topic: string): Promise<string> {
         return `**${data.title}**\n\n${extract}${page ? `\n\n[Read the full article](${page})` : ""}`;
       }
     } catch {
-      /* try the next language */
     }
   }
   return `No Wikipedia article found for \u201c${term}\u201d.`;
@@ -9941,7 +9360,6 @@ async function npmText(name: string): Promise<string> {
     );
     if (typeof dl?.downloads === "number") weekly = `${formatNumber(dl.downloads)} downloads this week`;
   } catch {
-    /* downloads are a bonus, not a reason to fail */
   }
   const deps = Object.keys(main.dependencies || {}).length;
   return [
@@ -9997,8 +9415,6 @@ async function exchangeText(arg: string): Promise<string> {
 }
 
 async function ipText(): Promise<string> {
-  // Three independent free lookups: a shared rate limit on one must not take
-  // the whole command down.
   try {
     const data = await fetchJson<Record<string, any>>("https://ipwho.is/");
     if (data?.success !== false && data?.ip) {
@@ -10012,7 +9428,6 @@ async function ipText(): Promise<string> {
         .join("\n\n");
     }
   } catch {
-    /* next source */
   }
   try {
     const data = await fetchJson<Record<string, any>>("https://ipapi.co/json/");
@@ -10027,25 +9442,19 @@ async function ipText(): Promise<string> {
         .join("\n\n");
     }
   } catch {
-    /* next source */
   }
   const bare = await fetchJson<Record<string, any>>("https://api.ipify.org?format=json");
   return `**${bare?.ip || "unknown"}**\n\nPublic IP only — the location lookup was rate limited.`;
 }
 
-async function submitAi(prompt: string): Promise<void> {
+async function submitAi(prompt: string, reuseLastTurn = false): Promise<void> {
   if (aiThinking) return;
   const q = prompt.trim();
   if (!q) return;
-  // A command typed all the way through (no suggestion picked) must not leave
-  // its list sitting on top of the answer.
   if (aiSlashOpen) showAiSlashPanel(false);
 
-  // A catalogue command answers here — local tools on this PC, notch actions
-  // straight away — so it never reaches a model.
   if (await runNotchCommand(q)) return;
 
-  // "/image a cat astronaut" asks the picture model instead of the chat one.
   if (/^\/image$/i.test(q)) {
     answerLocally(q, "Add a prompt after the command, e.g. /image a cat astronaut.");
     return;
@@ -10056,7 +9465,6 @@ async function submitAi(prompt: string): Promise<void> {
     return;
   }
 
-  // Commands that answer on this machine never wait for a model.
   if (/^\/help$/i.test(q)) {
     answerLocally(q, slashHelpText());
     return;
@@ -10069,7 +9477,6 @@ async function submitAi(prompt: string): Promise<void> {
     answerLocally(q, localTimeText());
     return;
   }
-  // Small offline utilities: no key, no network, no model.
   if (/^\/uuid$/i.test(q)) {
     answerLocally(q, `**${crypto.randomUUID()}**`);
     return;
@@ -10077,7 +9484,6 @@ async function submitAi(prompt: string): Promise<void> {
   if (/^\/password(?:\s+(\d+))?$/i.test(q)) {
     const wanted = Number(/^\/password\s+(\d+)$/i.exec(q)?.[1] || 0);
     const length = Math.min(64, Math.max(10, wanted || 20));
-    // No look-alike glyphs: this password gets read out loud and retyped.
     const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*-_=+";
     const random = crypto.getRandomValues(new Uint32Array(length));
     const password = [...random].map((value) => alphabet[value % alphabet.length]).join("");
@@ -10114,9 +9520,6 @@ async function submitAi(prompt: string): Promise<void> {
     }
     return;
   }
-  // Panels open straight from a command, with no chat turn in between. The
-  // card has to be open first, or the panel would be mounted inside a hidden
-  // card and nothing would happen on screen.
   if (/^\/history$/i.test(q)) {
     expandAiCard();
     showAiHistory(true);
@@ -10168,8 +9571,6 @@ async function submitAi(prompt: string): Promise<void> {
     await submitAi(ask ? `${ask}\n\n${copied.slice(0, 20_000)}` : copied.slice(0, 20_000));
     return;
   }
-  // The browser preview has no Rust side, so the web and system commands say
-  // so plainly instead of letting a demo answer pretend it browsed.
   if (!isTauri && /^\/(search|web|fetch|weather|finance|stock|news|storage|network)\b/i.test(q)) {
     answerLocally(q, DESKTOP_ONLY);
     return;
@@ -10190,7 +9591,6 @@ async function submitAi(prompt: string): Promise<void> {
     return;
   }
 
-  // Commands that read a public API answer here, with no model in between.
   const live = /^\/(define|wiki|repo|npm|hn|rate|ip)\b\s*([\s\S]*)$/i.exec(q);
   if (live) {
     const kind = live[1].toLowerCase();
@@ -10223,10 +9623,6 @@ async function submitAi(prompt: string): Promise<void> {
     return;
   }
 
-  // A desktop command can arrive three ways: the Agent button is armed, the
-  // prompt is a clear imperative ("buka notepad", "klik Save"), or the user
-  // forced it with /do. Everything else stays chat, so a question that merely
-  // mentions an app is never turned into a screen takeover.
   const forced = agentArmed || /^\/do\b/i.test(q);
   if (forced || (prefs.agentAutoRoute !== false && looksLikeDesktopTask(q))) {
     await runDesktopAgent(q);
@@ -10236,14 +9632,9 @@ async function submitAi(prompt: string): Promise<void> {
   expandAiCard();
   showAiHistory(false);
 
-  // The attachments belong to this turn only: they are handed over here and
-  // the composer starts clean, so the next question is never sent with last
-  // turn's file still riding along.
   const files = pendingAttachments;
   clearAttachments();
 
-  // Math and currency never leave the machine: they answer in the same tick,
-  // with no API key, no network, and no thinking row.
   const local = files.length ? null : await localAnswer(q);
   if (local) {
     clearCalcHint();
@@ -10260,14 +9651,16 @@ async function submitAi(prompt: string): Promise<void> {
     return;
   }
 
-  const userMsg: AiMessage = {
-    role: "user",
-    text: q,
-    files: files.map((file) => ({ name: file.name, mime: file.mime, thumb: file.thumb })),
-  };
-  aiConversation.push(userMsg);
-  appendAiMessage(userMsg);
-  syncAiSession();
+  if (!reuseLastTurn) {
+    const userMsg: AiMessage = {
+      role: "user",
+      text: q,
+      files: files.map((file) => ({ name: file.name, mime: file.mime, thumb: file.thumb })),
+    };
+    aiConversation.push(userMsg);
+    appendAiMessage(userMsg);
+    syncAiSession();
+  }
 
   aiThinking = true;
   showAiThinking("Thinking");
@@ -10276,7 +9669,6 @@ async function submitAi(prompt: string): Promise<void> {
   aiInputInline.disabled = true;
   aiInputInline.placeholder = "Piko is thinking...";
 
-  // Real OS System Diagnostics: If user asks about storage or internet connection, inspect real system
   let diagContext = "";
   const isStorageQuery = /\b(penyimpanan|storage|harddisk|ssd|disk|memori penuh|kapasitas|penuh|drive penuh)\b/i.test(q);
   const isNetworkQuery = /\b(inet|internet|wifi|lemot|koneksi|ping|lag|jaringan|lambat|kecepatan|speed)\b/i.test(q);
@@ -10303,13 +9695,10 @@ async function submitAi(prompt: string): Promise<void> {
     showAiThinking("Analyzing the diagnostic results...");
   }
 
-  // Live browsing. The obvious questions are fetched up front (weather, prices,
-  // headlines, URLs); the JSON tool protocol below covers everything else.
   const webContext = await collectLiveWebContext(q);
 
-  // Context7 Token Saving Compression: Retain only the most recent relevant conversational turns.
-  // Past turns are compressed to max 180 chars, eliminating conversational baggage.
   const prior = aiConversation
+    .slice(0, -1)
     .filter((m) => !m.text.startsWith("⚠️"))
     .slice(-4)
     .map((m, idx, arr) => {
@@ -10321,16 +9710,12 @@ async function submitAi(prompt: string): Promise<void> {
       return `${m.role === "user" ? "User" : "Piko"}: ${text}`;
     })
     .join("\n");
-  const skillsContext = getActiveSkillsAndMcpPrompt(prefs);
   const promptForApi =
     (prior ? `${prior}\nUser: ${q}` : q) +
     diagContext +
     webContext +
-    (skillsContext ? `\n${skillsContext}` : "") +
     attachmentsPrompt(files) +
     (isTauri ? `\n\n${WEB_TOOLS_PROMPT}` : "");
-  // The web tools can replace this with a page of live context before the
-  // final answer, without rebuilding the conversation.
   let askPrompt = promptForApi;
 
   const provider = normalizeProviderId(prefs.aiProvider || "google");
@@ -10341,12 +9726,13 @@ async function submitAi(prompt: string): Promise<void> {
   const label = providerLabel(provider);
   updateAiFooter();
 
-  // When the picked model stays saturated, walk the provider's fallback models
-  // instead of making the user hunt for one that answers.
+  const onFreeTier = isFreeModel(provider, model || defaultModelFor(provider));
   const fallbacks = (AI_FALLBACK_MODELS[provider] ?? [])
     .filter((entry) => entry.value !== model)
+    .filter((entry) => !onFreeTier || isFreeModel(provider, entry.value))
     .slice(0, 3);
 
+  beginChatRequest();
   try {
     let answer = "";
     const ask = async (useModel: string): Promise<string> => {
@@ -10361,8 +9747,6 @@ async function submitAi(prompt: string): Promise<void> {
             .filter((file) => file.mime.startsWith("image/"))
             .map((file) => ({ name: file.name, mime: file.mime, data: file.data })),
         });
-        // Today's running total persists across new chats, history opens and
-        // restarts; only the date rollover clears it.
         const daily = loadDailyTokens();
         daily.inputTokens  += result.inputTokens;
         daily.outputTokens += result.outputTokens;
@@ -10372,7 +9756,6 @@ async function submitAi(prompt: string): Promise<void> {
         daily.date = todayStr();
         saveDailyTokens(daily);
 
-        // Per-chat counters, stored with the history row.
         aiChatUsage = {
           input: aiChatUsage.input + result.inputTokens,
           output: aiChatUsage.output + result.outputTokens,
@@ -10391,25 +9774,23 @@ async function submitAi(prompt: string): Promise<void> {
       return demoAiReply(q, label);
     };
 
-    // 503 "high demand" and 429 quota spikes are transient, so one model gets
-    // retries with a growing pause. An auth or invalid key error fails quickly.
-    const transientOf = (error: unknown): boolean =>
-      /(503|429|UNAVAILABLE|overloaded|high demand|timed? ?out|econnreset|rate limit|quota|busy)/i.test(
-        String(error || ""),
-      );
-
-    const tryModel = async (useModel: string, attempts: number): Promise<string> => {
-      for (let attempt = 0; attempt < attempts; attempt++) {
+    const tryModel = async (useModel: string, budgetMs: number): Promise<string> => {
+      const deadline = Date.now() + budgetMs;
+      for (let round = 0; ; round++) {
         try {
-          return await ask(useModel);
+          return await raceChatStop(ask(useModel));
         } catch (error) {
-          if (!transientOf(error) || attempt === attempts - 1) throw error;
-          const wait = 700 * Math.pow(1.9, attempt) * (0.85 + Math.random() * 0.3);
-          showAiThinking(`Model is busy, retrying…`, `attempt ${attempt + 1}/${attempts - 1}`);
-          await new Promise((r) => setTimeout(r, wait));
+          if (!isTransientAiError(error) || isExhaustedAiError(error)) throw error;
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) throw error;
+          const pause = Math.min(aiBackoffDelay(round), remaining);
+          showAiThinking(
+            "Model is busy — retrying…",
+            `${useModel || label} · next try in ${Math.max(1, Math.ceil(pause / 1000))}s`,
+          );
+          await raceChatStop(new Promise((r) => setTimeout(r, pause)));
         }
       }
-      throw new Error("unreachable");
     };
 
     const candidateModels = [
@@ -10418,34 +9799,57 @@ async function submitAi(prompt: string): Promise<void> {
     ];
     let usedModel = model;
     let lastError: unknown = null;
-
-    for (let i = 0; i < candidateModels.length; i++) {
-      const candidate = candidateModels[i];
-      const modelDisplayName = candidate.label || candidate.value;
-      if (i === 0) {
-        showAiThinking("Thinking…", `${modelDisplayName} · 1/${candidateModels.length}`);
-      } else {
-        showAiThinking("Switching model…", `${modelDisplayName} · ${i + 1}/${candidateModels.length}`);
-      }
-      try {
-        answer = await tryModel(candidate.value, i === 0 ? 3 : 2);
-        usedModel = candidate.value;
-        lastError = null;
-        break;
-      } catch (err) {
-        lastError = err;
-        if (!transientOf(err) && i === 0 && candidateModels.length > 1) {
-          console.warn(`Model ${modelDisplayName} error, mencoba model cadangan:`, err);
-        } else if (!transientOf(err)) {
-          throw err;
+    let busyError: unknown = null;
+    const deadline = Date.now() + AI_RETRY_BUDGET_MS;
+    const skipped = new Set<string>();
+    let round = 0;
+    while (Date.now() < deadline) {
+      const live = candidateModels.filter((candidate) => !skipped.has(candidate.value));
+      if (!live.length) break;
+      let sawTransient = false;
+      for (let i = 0; i < live.length; i++) {
+        const candidate = live[i];
+        const modelDisplayName = candidate.label || candidate.value;
+        showAiThinking(
+          round === 0 && i === 0 ? "Thinking…" : "Switching model…",
+          `${modelDisplayName} · ${i + 1}/${live.length}`,
+        );
+        try {
+          answer = await raceChatStop(ask(candidate.value));
+          usedModel = candidate.value;
+          lastError = null;
+          break;
+        } catch (err) {
+          lastError = err;
+          if (isFatalAiError(err)) throw err;
+          if (isExhaustedAiError(err)) {
+            skipped.add(candidate.value);
+            continue;
+          }
+          if (!isTransientAiError(err)) {
+            if (round === 0 && i === 0 && live.length > 1) {
+              console.warn(`Model ${modelDisplayName} error, mencoba model cadangan:`, err);
+            }
+            continue;
+          }
+          sawTransient = true;
+          busyError = busyError ?? err;
         }
       }
+      if (!lastError) break;
+      if (!sawTransient) break;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      const pause = Math.min(aiBackoffDelay(round), remaining);
+      showAiThinking(
+        "Model is busy — retrying…",
+        `${label} · next try in ${Math.max(1, Math.ceil(pause / 1000))}s`,
+      );
+      await raceChatStop(new Promise((r) => setTimeout(r, pause)));
+      round += 1;
     }
-    if (lastError) throw lastError;
+    if (lastError) throw busyError ?? lastError;
 
-    // Model-driven tools: the first answer may be a request for live data.
-    // Run it and ask again with the result, at most twice, so a reasoning
-    // chain cannot loop forever.
     for (let round = 0; round < 2; round++) {
       const request = parseWebToolRequest(answer);
       if (!request) break;
@@ -10465,7 +9869,7 @@ async function submitAi(prompt: string): Promise<void> {
       askPrompt =
         `${promptForApi}\n\n[LIVE WEB DATA — ${request.tool} result]\n${result}\n\n` +
         "Now answer the user's question directly using this data. Do not return another tool request.";
-      answer = await tryModel(usedModel, 2);
+      answer = await tryModel(usedModel, Math.round(AI_RETRY_BUDGET_MS / 2));
     }
 
     if (usedModel !== model) {
@@ -10475,10 +9879,8 @@ async function submitAi(prompt: string): Promise<void> {
 
     const parsed = parseAnswerFiles(answer);
     if (parsed.files.length) {
-      // Save files in background while bubble text streams
       const savePromise = saveAnswerFiles(parsed.files);
 
-      // Ensure code blocks are ALWAYS present in the chat bubble so user can read it live
       let bubbleText = parsed.text;
       if (!bubbleText || !bubbleText.includes("```")) {
         const fileCodeBlocks = parsed.files
@@ -10487,14 +9889,12 @@ async function submitAi(prompt: string): Promise<void> {
         bubbleText = (bubbleText ? `${bubbleText}\n\n` : "") + fileCodeBlocks;
       }
 
-      // Bubble 1: deliver the explanation / code text
       const botMsg: AiMessage = {
         role: "assistant",
         text: bubbleText,
       };
       aiConversation.push(botMsg);
 
-      // Once text output is finished streaming, insert file card before copy button, then show copy button
       appendAiMessage(botMsg, async () => {
         try {
           const artifact = await savePromise;
@@ -10529,19 +9929,23 @@ async function submitAi(prompt: string): Promise<void> {
       const botMsg: AiMessage = { role: "assistant", text: answer };
       aiConversation.push(botMsg);
       appendAiMessage(botMsg, () => {
-        // Output finished: reveal copy button
         const toolsEl = aiMessages.lastElementChild?.querySelector<HTMLElement>(".ai-msg-tools");
         if (toolsEl) toolsEl.hidden = false;
       });
       syncAiSession();
     }
   } catch (err: unknown) {
+    if (err instanceof Error && err.message === CHAT_STOPPED_ERR) {
+      const stopped: AiMessage = { role: "assistant", text: "Stopped." };
+      aiConversation.push(stopped);
+      appendAiMessage(stopped);
+      syncAiSession();
+      return;
+    }
     aiBotFailed();
     const raw = String(err || "");
     const busy = /(503|429|UNAVAILABLE|overloaded|high demand)/i.test(raw);
     const keyIssue = /(api key|unauthorized|401|403|invalid.*key|permission)/i.test(raw);
-    // The Rust side already pulls the provider's sentence out of its JSON
-    // envelope, but a proxy or an older build can still leak the whole body.
     const clean = raw
       .replace(/^.*?API error \([^)]*\):\s*/, "")
       .replace(/\s+/g, " ")
@@ -10563,7 +9967,11 @@ async function submitAi(prompt: string): Promise<void> {
     aiConversation.push(errMsg);
     appendAiMessage(errMsg);
     syncAiSession();
+    if (busy || /quota|rate limit|429|RESOURCE_EXHAUSTED|exceeded your current quota/i.test(raw)) {
+      offerFreeModelRetry(errMsg, q, files, fallbacks);
+    }
   } finally {
+    endChatRequest();
     aiThinking = false;
     aiBotSettle();
     hideAiThinking();
@@ -10575,12 +9983,7 @@ async function submitAi(prompt: string): Promise<void> {
   }
 }
 
-// ---------- desktop agent ----------
-
-/* The built-in agent loop: look at one screenshot, ask the selected model for
-   one action, gate it if the access mode asks, run it, then look again. The
-   model is whatever is picked in Settings › Piko AI, so this is not tied to a
-   single vendor; the screenshots have to go to a vision-capable model. */
+/* desktop agent */
 
 type AgentChoice = "allow" | "skip" | "stop";
 
@@ -10594,16 +9997,12 @@ type AgentAction = {
   key?: string;
   delta?: number;
   ms?: number;
-  /* Accessibility mode: the element handle, plus a readable name for the
-     permission card. Coordinates are only used by the screenshot fallback. */
   ref?: string;
   name?: string;
   direction?: string;
   amount?: number;
-  /* Launch an app by name, or open a URL in the user's browser. */
   app?: string;
   url?: string;
-  /* Ask for physical delivery (needed by type/press on Windows). */
   headed?: boolean;
 };
 
@@ -10612,10 +10011,6 @@ type AgentReply = {
   summary?: string;
   done?: boolean;
   action?: AgentAction;
-  /* A short sequence the model may send in one reply. Each entry after the
-     first is delivered without observing in between, so this is only for
-     moves that do not depend on what appears next (fill a field, then press
-     Enter). */
   actions?: AgentAction[];
 };
 
@@ -10634,12 +10029,8 @@ function agentAccessLabel(mode: string): string {
   return "Smart";
 }
 
-/* The task text and window the current run is aimed at, used by the risk
-   classifier so an action's name is read in context. */
 let agentGoal = "";
 
-/* A signature the user already allowed in this task: the same kind of
-   sensitive action is not asked twice. */
 const agentAllowedSignatures = new Set<string>();
 
 function syncAgentModeUI(): void {
@@ -10710,16 +10101,9 @@ function stopDesktopAgent(): void {
   aiAgentStop.textContent = "Stopping…";
   if (isTauri) {
     void invoke("agent_desktop_cancel").catch(() => {});
-    void invoke("screen_agent_cancel").catch(() => {});
   }
 }
 
-/**
- * The confirmation this action needs, or null when it may run. Smart mode is
- * risk-based: payments, permanent deletion, sending/publishing, secrets and
- * system tools ask once, and an "Allow" is remembered for that signature for
- * the rest of the task. Ask mode keeps the old every-action behaviour.
- */
 function agentConsentRequest(
   action: AgentAction,
 ): { signature: string; text: string } | null {
@@ -10756,7 +10140,6 @@ function parseAgentReply(text: string): AgentReply | null {
   }
 }
 
-/* The model this task fell back to, if any. One task keeps one model. */
 let agentModelPin = "";
 
 async function agentAskModel(
@@ -10823,36 +10206,34 @@ async function agentAskModel(
     return result.text;
   };
 
-  // A desktop task is many requests long, so one quota spike must not end it on
-  // the first attempt. Same rules as the chat path: retry the transient ones,
-  // then walk the provider's fallback models. A bad key is never retried — no
-  // different model can fix it.
-  const transientOf = (error: unknown): boolean =>
-    /(429|503|RESOURCE_EXHAUSTED|UNAVAILABLE|overloaded|high demand|timed? ?out|econnreset|rate limit|quota|busy)/i.test(
-      String(error || ""),
-    );
-  const fatalOf = (error: unknown): boolean =>
-    /(401|403|unauthori[sz]ed|invalid.{0,12}key|api key)/i.test(String(error || ""));
-
+  const pinnedOrChosen = agentModelPin || model;
+  const onFreeTier = isFreeModel(
+    provider,
+    pinnedOrChosen || defaultModelFor(provider),
+  );
   const candidates = [
-    agentModelPin || model,
+    pinnedOrChosen,
     ...(AI_FALLBACK_MODELS[provider] ?? [])
+      .filter((entry) => entry.value && entry.value !== model)
+      .filter((entry) => !onFreeTier || isFreeModel(provider, entry.value))
       .map((entry) => entry.value)
-      .filter((value) => value && value !== model)
       .slice(0, 3),
   ]
     .filter(Boolean)
     .filter((value, index, list) => list.indexOf(value) === index);
 
+  const deadline = Date.now() + AI_RETRY_BUDGET_MS;
+  const skipped = new Set<string>();
   let lastError: unknown = null;
-  for (let index = 0; index < candidates.length; index++) {
-    const useModel = candidates[index];
-    const attempts = index === 0 ? 3 : 2;
-    for (let attempt = 0; attempt < attempts; attempt++) {
+  let busyError: unknown = null;
+  let round = 0;
+  while (Date.now() < deadline) {
+    const live = candidates.filter((value) => !skipped.has(value));
+    if (!live.length) break;
+    let sawTransient = false;
+    for (const useModel of live) {
       try {
         const text = await raceAgentStop(ask(useModel));
-        // A fallback that answered stays pinned for the rest of the task;
-        // re-probing a saturated model on every step only wastes quota.
         agentModelPin = useModel === model ? "" : useModel;
         return text;
       } catch (error) {
@@ -10860,20 +10241,28 @@ async function agentAskModel(
         if (agentStopRequested || (error instanceof Error && error.message === AGENT_STOPPED_ERR)) {
           throw error;
         }
-        if (fatalOf(error)) throw error;
-        if (!transientOf(error)) break;
-        const last = index === candidates.length - 1 && attempt === attempts - 1;
-        if (last) break;
-        const wait = 700 * Math.pow(1.9, attempt) * (0.85 + Math.random() * 0.3);
-        showAiThinking(
-          attempt === attempts - 1 ? "Switching model…" : "Model is busy, retrying…",
-          `${useModel || providerLabel(provider)} · ${attempt + 1}/${attempts}`,
-        );
-        await raceAgentStop(new Promise((resolve) => window.setTimeout(resolve, wait)));
+        if (isFatalAiError(error)) throw error;
+        if (isExhaustedAiError(error)) {
+          skipped.add(useModel);
+          continue;
+        }
+        if (!isTransientAiError(error)) continue;
+        sawTransient = true;
+        busyError = busyError ?? error;
       }
     }
+    if (!sawTransient) break;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    const pause = Math.min(aiBackoffDelay(round), remaining);
+    showAiThinking(
+      "Model is busy — retrying…",
+      `${providerLabel(provider)} · next try in ${Math.max(1, Math.ceil(pause / 1000))}s`,
+    );
+    await raceAgentStop(new Promise((resolve) => window.setTimeout(resolve, pause)));
+    round += 1;
   }
-  throw lastError ?? new Error("The model did not answer.");
+  throw busyError ?? lastError ?? new Error("The model did not answer.");
 }
 
 function agentErrorText(error: unknown): string {
@@ -10888,6 +10277,9 @@ function agentErrorText(error: unknown): string {
   if (/quota|rate limit|429|RESOURCE_EXHAUSTED/i.test(raw)) {
     return `The desktop agent stopped because this model's quota is spent. Piko already tried the other models of that provider, so switch model or provider in Settings › Piko AI and run the task again.\n\n${clean}`;
   }
+  if (/503|UNAVAILABLE|overloaded|high demand|model.{0,12}(full|busy)/i.test(raw)) {
+    return `The desktop agent stopped because the provider kept rejecting requests for about 90 seconds (503 — model full). Piko retried the other free models too.\n\nThat comes from the provider, not from your API key. Wait a minute, then send the task again — or pick a different provider in Settings › Piko AI.\n\n${clean}`;
+  }
   return `The desktop agent stopped: ${clean || "unknown error"}`;
 }
 
@@ -10898,9 +10290,9 @@ function agentRequestPermission(label: string, thoughtText = ""): Promise<AgentC
     row.className = "ai-bot-row ai-agent-ask is-new";
     const thought = String(thoughtText || "").slice(0, 220);
     row.innerHTML = `<div class="ai-agent-ask-body">
-        <span class="ai-agent-ask-kicker">Desktop agent · ${escapeHTML(agentAccessLabel(prefs.agentAccess))}</span>
-        <span class="ai-agent-ask-what">${escapeHTML(label)}</span>
-        ${thought ? `<span class="ai-agent-ask-thought">${escapeHTML(thought)}</span>` : ""}
+        <span class="ai-agent-ask-kicker">Desktop agent · ${escapeHtml(agentAccessLabel(prefs.agentAccess))}</span>
+        <span class="ai-agent-ask-what">${escapeHtml(label)}</span>
+        ${thought ? `<span class="ai-agent-ask-thought">${escapeHtml(thought)}</span>` : ""}
       </div>
       <div class="ai-agent-ask-actions">
         <button type="button" data-agent-choice="allow">Allow</button>
@@ -10929,12 +10321,7 @@ function agentRequestPermission(label: string, thoughtText = ""): Promise<AgentC
   });
 }
 
-// ---------- accessibility (agent-desktop) ----------
-//
-// The cheap path: read the focused window's accessibility tree as text and
-// address elements by ref, so no screenshot is sent to the model and a text
-// model can drive the desktop. Screenshots remain the fallback for windows
-// that publish no usable tree (canvas apps, games, some Electron apps).
+/* accessibility (agent-desktop) */
 
 type AgentTreeNode = {
   role?: string;
@@ -10952,21 +10339,13 @@ type AgentTree = {
   text: string;
   refs: number;
   complete: boolean;
-  /* Centre of every ref, normalised to the primary monitor. */
   points: Record<string, RefPoint>;
 };
 
-/* The window the running task is aimed at, so a key combo can be sent to that
-   app instead of to the foreground (which is Piko while the panel is open). */
 let agentTargetApp = "";
 
-/* agent-desktop scopes its snapshot refs and its cursor overlay to a session,
-   so the agent owns one for the length of a task. Piko paints its own pointer
-   in the aura window; the native overlay is only used when the user asks. */
 let agentSessionId = "";
 
-/* Primary monitor in physical pixels, fetched once per task so snapshot
-   bounds can be normalised without a second round trip. */
 let agentMonitor: { x: number; y: number; width: number; height: number } | null = null;
 
 type AgentCursorStatus = "idle" | "click" | "type" | "press" | "scroll" | "wait";
@@ -10983,9 +10362,6 @@ function agentCursorStatusFor(type: string): AgentCursorStatus {
   return "idle";
 }
 
-/* The cursor rides in the aura window, which is already full screen, click
-   through and excluded from captures. Passing no point keeps it resting where
-   it last acted, so it is visible while the model is only reading. */
 function showAgentCursor(
   point: { nx: number; ny: number } | null,
   label: string,
@@ -11012,7 +10388,7 @@ function hideAgentCursor(): void {
   }).catch(() => {});
 }
 
-/* ── live view inside the AI card ───────────────────────────────────── */
+/* live view inside the AI card */
 
 function showAgentLive(visible: boolean): void {
   const on = visible && prefs.agentLiveView !== false;
@@ -11038,7 +10414,6 @@ function paintAgentLivePoint(
     aiAgentLiveRipple.style.left = `${x}%`;
     aiAgentLiveRipple.style.top = `${y}%`;
     aiAgentLiveRipple.classList.remove("is-on");
-    // Restart the ripple even when two clicks land on the same spot.
     void aiAgentLiveRipple.offsetWidth;
     aiAgentLiveRipple.classList.add("is-on");
   }
@@ -11068,9 +10443,6 @@ function pushAgentLiveLog(text: string): void {
   aiAgentLiveLog.scrollTop = aiAgentLiveLog.scrollHeight;
 }
 
-/* Bounds are decoration: a window with no tree, an expired ref or a slow CLI
-   must never stop the action, so every failure is swallowed and the pointer
-   simply stays where it was. */
 async function moveAgentCursorToRef(
   ref: string,
   label: string,
@@ -11086,7 +10458,6 @@ async function moveAgentCursorToRef(
       showAgentCursor({ nx: bounds.nx, ny: bounds.ny }, label, status);
     }
   } catch {
-    /* the pointer is cosmetic; the action still runs */
   }
 }
 
@@ -11098,7 +10469,6 @@ async function endDesktopSession(): Promise<void> {
   try {
     await invoke("agent_desktop_session_end", { session: id });
   } catch {
-    /* the session may already have ended; nothing to clean up */
   }
 }
 
@@ -11266,9 +10636,6 @@ type AgentEnvelope = {
   data?: { disposition?: { retry?: string; delivery?: string } };
 };
 
-/* One CLI action. The envelope is read rather than trusted: the error carries
-   a disposition that says whether a retry is safe, and a delivery that says
-   whether the effect was actually verified. */
 async function callAgentAction(
   kind: string,
   action: AgentAction,
@@ -11365,9 +10732,6 @@ async function agentRunTreeAction(action: AgentAction): Promise<AgentActionResul
     return result;
   }
 
-  // Text goes in through the accessibility value first: it is fast, headless
-  // and does not steal focus. A field that only accepts keystrokes falls back
-  // to headed typing, which is what Windows requires for that path.
   if (type === "type" || type === "set-value" || type === "set_value") {
     const first = await callAgentAction("set-value", action, false);
     if (first.ok) return first;
@@ -11376,8 +10740,6 @@ async function agentRunTreeAction(action: AgentAction): Promise<AgentActionResul
     return { ...second, message: second.message || first.message };
   }
 
-  // A shortcut usually reaches the target process headless. Windows needs a
-  // headed pass for some windows, so that is the one retry this path allows.
   if (type === "press") {
     const first = await callAgentAction("press", action, false);
     if (first.ok) return first;
@@ -11453,8 +10815,6 @@ async function runDesktopAgent(task: string): Promise<void> {
       );
     }
 
-    // The session owns the snapshot refs. Piko paints its own cursor, so the
-    // native overlay is only enabled when the user asks for it.
     try {
       agentSessionId = await invoke<string>("agent_desktop_session_start", {
         accent: auraAccent(prefs).color,
@@ -11465,9 +10825,6 @@ async function runDesktopAgent(task: string): Promise<void> {
     }
     await ensureAgentMonitor();
 
-    // The CLI's own guide, read once per task: it owns the semantics of refs,
-    // error codes and retry safety. A missing guide leaves the built-in rules
-    // in place, so this can never block a task.
     let contract = "";
     try {
       contract = guideContract(await invoke<string>("agent_desktop_guide"));
@@ -11539,10 +10896,6 @@ async function runDesktopAgent(task: string): Promise<void> {
         break;
       }
 
-      // One reply may carry a short sequence. It is delivered without reading
-      // the tree in between, which is what makes a fill-a-field task take one
-      // round trip instead of three. Any failure ends the sequence and the
-      // next observation picks up from there.
       const sequence: AgentAction[] = [];
       if (Array.isArray(reply.actions)) {
         for (const entry of reply.actions) {
@@ -11617,8 +10970,6 @@ async function runDesktopAgent(task: string): Promise<void> {
         if (point) {
           showAgentCursor(point, label, status);
         } else if (action.ref) {
-          // No bounds came with this snapshot; ask for the one rectangle as a
-          // fallback while the action runs.
           void moveAgentCursorToRef(String(action.ref), label, status);
         } else {
           showAgentCursor(null, label, status);
@@ -11626,8 +10977,6 @@ async function runDesktopAgent(task: string): Promise<void> {
         pushAgentLiveLog(label);
 
         let result = await raceAgentStop(agentRunTreeAction(action));
-        // A safe retry is the only automatic repeat: an uncertain delivery is
-        // never replayed, because it may already have happened.
         if (!result.ok && result.retry === "safe") {
           await raceAgentStop(new Promise((resolve) => window.setTimeout(resolve, 350)));
           result = await raceAgentStop(agentRunTreeAction(action));
@@ -11671,7 +11020,6 @@ async function runDesktopAgent(task: string): Promise<void> {
     agentStopRequested = false;
     showAgentLive(false);
     void endDesktopSession();
-    if (isTauri) void invoke("screen_agent_cancel").catch(() => {});
     hideAiThinking();
     const answer: AiMessage = { role: "assistant", text: finalText || "Done." };
     aiConversation.push(answer);
@@ -11688,11 +11036,9 @@ async function runDesktopAgent(task: string): Promise<void> {
   }
 }
 
-// ---------- interactions ----------
+/* interactions */
 
 function bindInteractions(): void {
-  // Expanding by hand has to move the same switch the settings and the probe
-  // move, or the next auto-minimize event silently put the pill straight back.
   idle.addEventListener("click", () => {
     if (isMinimal) {
       manualMinimal = false;
@@ -11719,19 +11065,17 @@ function bindInteractions(): void {
     updateEffectiveMinimal();
   });
 
-  tabDots.forEach((dot, index) => {
+  tabDots.forEach((dot) => {
+    const index = Number(dot.dataset.page);
     if (!dot.querySelector("svg")) {
       dot.innerHTML = `<span class="dot" aria-hidden="true"></span>${icon(TAB_GLYPHS[index] ?? "music")}`;
     }
     dot.addEventListener("click", () => {
-      setPage(index);
+      setPage(Number(dot.dataset.page));
       startProgress();
     });
   });
 
-  // The bottom dock: icons sit tight in a pill (macOS-style); hovering the
-  // dock spreads it, reveals each icon, and extends the notch downward so the
-  // expanded pill has balanced breathing room.
   dockEl.addEventListener("mouseenter", () => {
     window.clearTimeout(dockShrinkTimer);
     if (dockHovered) return;
@@ -11759,15 +11103,11 @@ function bindInteractions(): void {
         damping: base.damping * Math.sqrt(speed),
       });
     }
-    // Wait for the shell height spring to settle back to 206px before
-    // shrinking the window footprint so the bottom edge never clips mid-return.
     dockShrinkTimer = window.setTimeout(() => {
       if (!dockHovered) updateFootprint();
     }, 520);
   });
 
-  // The quick-action pill: two panes of the shelf behind one slider. The thumb
-  // only moves when a pane is chosen — hover never drags it off the active side.
   pillDrop.innerHTML = icon("tray");
   pillClip.innerHTML = icon("clipboard");
   pillDrop.addEventListener("click", () => {
@@ -11795,8 +11135,6 @@ function bindInteractions(): void {
   play.addEventListener("click", () => control("toggle"));
   prev.addEventListener("click", () => control("prev"));
   next.addEventListener("click", () => control("next"));
-  // Press feedback, on the press: the skip squashes towards the direction it
-  // sends the track, so the button answers before the player does.
   prev.addEventListener("pointerdown", () => tapTransport(prev, -1));
   next.addEventListener("pointerdown", () => tapTransport(next, 1));
   lyricsMini.addEventListener("click", () => setLyricsOpen(!lyricsOpen));
@@ -11810,9 +11148,6 @@ function bindInteractions(): void {
     showSilentPeek(audio.muted);
   });
 
-  // Hovering the speaker pulls the slider out from under it, and it lingers a
-  // few seconds after the pointer leaves: a quick pass over the icon should
-  // still leave time to grab the level. Dragging keeps it pinned open.
   const openVolume = (): void => {
     window.clearTimeout(volumeHoldTimer);
     volumeEl.classList.add("is-open");
@@ -11846,8 +11181,6 @@ function bindInteractions(): void {
   });
   volTrack.addEventListener("pointermove", (event) => {
     if (!audioDrag) return;
-    // A click glides to the new level; the moment the user drags, the fill
-    // follows the pointer directly instead of lagging behind it.
     volTrack.classList.remove("is-gliding");
     scrubVolume(event);
     if (performance.now() - audioSyncAt > 90) {
@@ -11860,14 +11193,29 @@ function bindInteractions(): void {
     audioDrag = false;
     volTrack.classList.remove("is-dragging");
     if (volTrack.hasPointerCapture(event.pointerId)) volTrack.releasePointerCapture(event.pointerId);
-    // A cancelled pointer has no meaningful position; keep the level the
-    // last move set instead of snapping to 0%.
     if (event.type === "pointerup") scrubVolume(event);
     pushVolume();
     if (!volumeEl.matches(":hover")) closeVolumeSoon();
   };
   volTrack.addEventListener("pointerup", endVolume);
   volTrack.addEventListener("pointercancel", endVolume);
+
+  volumeEl.addEventListener(
+    "wheel",
+    (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const delta = Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
+      if (!delta) return;
+      const step = delta < 0 ? 0.04 : -0.04;
+      const base = audio.muted ? 0 : audio.volume;
+      const next = Math.max(0, Math.min(1, base + step));
+      audio = { volume: next, muted: next === 0 };
+      renderVolume();
+      pushVolume();
+    },
+    { passive: false },
+  );
 
   dockGear.addEventListener("click", (event) => {
     event.stopPropagation();
@@ -11878,16 +11226,12 @@ function bindInteractions(): void {
     void submitAi(aiInput.value);
   });
 
-  // Desktop agent: the bar button and the footer pill flip the same state, so
-  // the control is reachable whether the card is compact or expanded.
   aiAgentBtn.addEventListener("click", () => setAgentArmed(!agentArmed));
   aiAgentCard.addEventListener("click", () => setAgentArmed(!agentArmed));
   aiAgentStop.addEventListener("click", stopDesktopAgent);
   aiAgentLiveStop.addEventListener("click", stopDesktopAgent);
   syncAgentModeUI();
 
-  // One hidden file input serves both attach buttons: the paperclip in the ask
-  // bar and the Attach action in the expanded card.
   const openPicker = (): void => {
     isPickingFile = true;
     aiFileInput.click();
@@ -11909,7 +11253,6 @@ function bindInteractions(): void {
     });
   });
 
-  // Allow pasting screenshots/images/files (Ctrl+V) directly in AI bar & chat.
   aiSurface.addEventListener("paste", (event) => {
     const dt = event.clipboardData;
     if (!dt) return;
@@ -11932,23 +11275,16 @@ function bindInteractions(): void {
   });
 
   aiCardBody.addEventListener("scroll", updateAiFade, { passive: true });
-  // Composer edges: fade whichever side is hiding text.
   for (const input of [aiInput, aiInputInline]) {
     input.addEventListener("input", () => syncInputFade(input));
     input.addEventListener("scroll", () => syncInputFade(input), { passive: true });
     input.addEventListener("focus", () => syncInputFade(input));
   }
-  // Scroll does not bubble, so the panel listens in the capture phase for its
-  // inner list as well.
   aiSlashPanel.addEventListener("scroll", updateAiSlashFade, { passive: true, capture: true });
 
   aiInput.addEventListener("input", () => {
     markAiBotTyping();
     previewCalc(aiInput.value);
-    // The command menu lives in the expanded card, so the first "/" carries what
-    // was typed into the follow-up field with the caret already in place. Once a
-    // full command and a space are there, the compact bar keeps the text: that
-    // is the argument, not another command being chosen.
     if (/^\/\S*$/.test(aiInput.value) && !aiExpanded) {
       const pending = aiInput.value;
       aiSlashFromBar = true;
@@ -11968,7 +11304,6 @@ function bindInteractions(): void {
     syncAiSlash(aiInputInline.value, aiInputInline);
   });
 
-  // The chip is a result you can take with you: click copies the number.
   aiCalcHint.addEventListener("click", async () => {
     const value = aiCalcHint.dataset.value ?? "";
     if (!value) return;
@@ -12048,8 +11383,6 @@ function bindInteractions(): void {
   aiTrClose?.addEventListener("click", (e) => {
     e.stopPropagation();
     closeTrDropdown();
-    // Translate is reached from Piko AI or notch tabs, so returning restores
-    // the previous tab or Ask Piko smoothly without any broken state.
     returnFromTranslate();
   });
 
@@ -12087,8 +11420,6 @@ function bindInteractions(): void {
     }
   });
 
-  // Clicking anywhere outside the popover dismisses it — the panes, the
-  // language pills, the swap button.
   document.addEventListener("click", (e) => {
     if (aiTrDropdown.hidden) return;
     const target = e.target as Element | null;
@@ -12113,9 +11444,6 @@ function bindInteractions(): void {
       }
     }
     if (event.key === "Escape") {
-      // Handled here, not by the window: without this the same keypress falls
-      // through to goBack(), which then sees the AI shell and closes it, so
-      // leaving the translate tab used to land back on the idle notch.
       event.preventDefault();
       event.stopPropagation();
       returnFromTranslate();
@@ -12137,11 +11465,8 @@ function bindInteractions(): void {
     }, 1400);
   });
 
-  // One delegated handler covers every code block, including re-rendered
-  // transcripts from History where no listener was attached at build time.
   aiMessages.addEventListener("click", async (event) => {
     const target = event.target as Element | null;
-    // A link in an answer belongs in the real browser, never in the notch.
     const link = target?.closest<HTMLAnchorElement>("a.ai-link");
     if (link) {
       event.preventDefault();
@@ -12218,7 +11543,6 @@ function bindInteractions(): void {
       }
       return;
     }
-    // A whole answer, markdown intact, the way the chat clients copy it.
     const rowButton = target?.closest<HTMLButtonElement>(".ai-msg-copy");
     if (rowButton) {
       flashCopied(rowButton, await copyText(rowButton.dataset.raw ?? ""));
@@ -12241,7 +11565,6 @@ function bindInteractions(): void {
       await saveAnswer(saveButton.dataset.raw ?? "");
       return;
     }
-    // A file the answer wrote: one click lands in Explorer, selected.
     const artifact = target?.closest<HTMLElement>(".ai-artifact");
     if (artifact) {
       if (!isTauri) {
@@ -12274,8 +11597,6 @@ function bindInteractions(): void {
     if (!opening) renderAiMessages();
   });
 
-  // The collapsed bar keeps History one click away, so closing the panel never
-  // buries a chat.
   aiHistoryQuick.addEventListener("click", () => {
     if (mode !== "ai") openAi();
     else if (!aiExpanded) expandAiCard();
@@ -12319,9 +11640,6 @@ function bindInteractions(): void {
     aiCardBody.scrollTo({ top: aiCardBody.scrollHeight, behavior: "smooth" });
   });
 
-  // Mouse side buttons: button 3 is "back" in every Windows browser. WebView2
-  // would otherwise treat it as browser history, which lands on a blank page
-  // because the app has only one document. Route it into the notch instead.
   const mouseBack = (event: MouseEvent): void => {
     if (event.button !== 3) return;
     event.preventDefault();
@@ -12337,15 +11655,13 @@ function bindInteractions(): void {
   notch.addEventListener("pointerleave", () => {
     handleHoverOut();
   });
+  notch.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0 || mode !== "idle") return;
+    openNotch();
+  });
 
-  // Dismissing is explicit: Esc, the ✕ button, a click outside the shell in
-  // the browser demo, or — when the user turns it on — another app taking
-  // focus. The chat is saved after every turn, so closing never loses it, and
-  // the clock icon in the bar brings History back in one click.
   window.addEventListener("pointerdown", (event) => {
     if (mode !== "ai") return;
-    // A run is mid-flight: a stray click (or the agent's own window handling)
-    // must not take the progress and the permission card off screen.
     if (agentRunning || agentPendingPermission) return;
     const target = event.target as Element | null;
     if (target?.closest("#notch")) return;
@@ -12353,9 +11669,6 @@ function bindInteractions(): void {
   });
   window.addEventListener("blur", () => {
     if (isPickingFile || isDraggingFile) return;
-    // Each agent step hides the notch for a screenshot, which blurs the
-    // window. Closing then would take the progress and the permission card
-    // off screen in the middle of the run.
     if (agentRunning) return;
     if (mode === "ai" && prefs.aiCloseOnBlur) closeAi();
   });
@@ -12364,13 +11677,9 @@ function bindInteractions(): void {
   window.addEventListener(
     "keydown",
     (event) => {
-      // OCR shortcut (recorded under Settings > Shortcuts)
       if (hotkeyMatches(event, prefs.ocrShortcut)) {
         event.preventDefault();
         event.stopPropagation();
-        // Start the scan straight away. The old first press opened Ask Piko
-        // and only the *second* press scanned — which is why the chat looked
-        // like it opened by itself every time someone reached for OCR.
         if (!isTauri) {
           flashFooterTip("Screen OCR only works in the Piko app");
           return;
@@ -12379,8 +11688,6 @@ function bindInteractions(): void {
         return;
       }
 
-      // Bare Tab cycles between Ask Piko and its Translate sub-view.
-      // Tab from the AI input fields is wired directly on those elements.
       const trPref = prefs.translateShortcut || "tab";
       const translateAction = resolveTranslateShortcut(trPref, mode, PAGE_KEYS[page], event);
       if (translateAction) {
@@ -12397,7 +11704,6 @@ function bindInteractions(): void {
 
     const shelfFocus = mode === "open" && page === 1 && shelfPane === "files";
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a" && shelfFocus) {
-      // Select every dropped file, like Explorer — never the page text.
       event.preventDefault();
       selectAllShelf();
       return;
@@ -12443,18 +11749,12 @@ function bindInteractions(): void {
       goIdle();
       return;
     }
-    // Browser-style back: Alt+←, the dedicated Back key, the mouse's side
-    // button, or Backspace outside a text field. It always leaves the current
-    // sub-view or returns to the previously visited page — never a blank shell.
     const focusEl = event.target as HTMLElement | null;
     const typing =
       focusEl?.tagName === "INPUT" ||
       focusEl?.tagName === "TEXTAREA" ||
       focusEl?.tagName === "SELECT" ||
       focusEl?.isContentEditable === true;
-    // Alt+← / BrowserBack are real navigation gestures and must work even while
-    // a field has focus. Backspace is only a back gesture outside text fields,
-    // where it would otherwise delete what the user is typing.
     if (
       event.key === "BrowserBack" ||
       (event.altKey && event.key === "ArrowLeft") ||
@@ -12471,27 +11771,14 @@ function bindInteractions(): void {
       else openAi();
       return;
     }
-    if (mode === "open" && event.key === "ArrowRight") {
-      // Skip the translate page (index 6) — it's only reachable from Piko AI.
-      let next = (page + 1) % PAGE_NAMES.length;
-      if (next === TRANSLATE_PAGE) next = (next + 1) % PAGE_NAMES.length;
-      setPage(next);
-    }
-    if (mode === "open" && event.key === "ArrowLeft") {
-      let prev = (page + PAGE_NAMES.length - 1) % PAGE_NAMES.length;
-      if (prev === TRANSLATE_PAGE) prev = (prev + PAGE_NAMES.length - 1) % PAGE_NAMES.length;
-      setPage(prev);
-    }
+    if (mode === "open" && event.key === "ArrowRight") setPage(adjacentEnabledPage(1));
+    if (mode === "open" && event.key === "ArrowLeft") setPage(adjacentEnabledPage(-1));
   }, true);
 
   notch.addEventListener(
     "wheel",
     (event) => {
-      // A wheel inside the AI panel scrolls the transcript. It must never
-      // open a page tab or collapse the card.
       if (mode === "ai") return;
-      // While the time wheel is open the gesture belongs to it, never to the
-      // page tabs.
       if (calTimeOpen) return;
       if (mode === "peek" || mode === "charge" || mode === "device") {
         event.preventDefault();
@@ -12503,21 +11790,15 @@ function bindInteractions(): void {
         openNotch();
         return;
       }
-      // Native scrollers own the wheel while they can still move: a long
-      // reminder list scrolls instead of flipping tabs, and the time wheels
-      // always own their gesture.
       const targetEl = event.target as Element | null;
       if (targetEl?.closest(".cal-wheel")) return;
-      // The language popover owns the wheel while it is open: the list has to
-      // scroll instead of flipping to the next page tab.
       if (targetEl?.closest(".ai-tr-dropdown")) return;
+      if (targetEl?.closest(".social-rail")) return;
       const scroller = targetEl?.closest<HTMLElement>(
-        ".todo-list, .ai-card-body",
+        ".todo-list, .ai-card-body, .wx-results, .note-input, .note-body",
       );
       if (scroller && scroller.scrollHeight > scroller.clientHeight + 1) return;
       event.preventDefault();
-      // Wheel over a tray belongs to that tray, full stop. Once it hits the
-      // last file the gesture must not fall through and flip the page.
       const tray = (event.target as Element | null)?.closest<HTMLElement>(
         ".shelf-grid, .clip-list",
       );
@@ -12527,10 +11808,6 @@ function bindInteractions(): void {
         if (Math.abs(delta) >= 1) glideTray(tray, delta * 1.3);
         return;
       }
-      // One gesture, one page. A trackpad keeps sending momentum events long
-      // after the fingers stop, so a fixed cooldown let the tail of the same
-      // swipe flip a second tab. The gesture only ends once the wheel has
-      // actually gone quiet; then the next swipe starts from zero again.
       window.clearTimeout(wheelIdle);
       wheelIdle = window.setTimeout(() => {
         wheelAccum = 0;
@@ -12539,17 +11816,11 @@ function bindInteractions(): void {
       if (wheelUsed) return;
       const raw =
         Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
-      // Pixels, lines or pages depending on the device.
       const delta = event.deltaMode === 1 ? raw * 16 : event.deltaMode === 2 ? raw * 100 : raw;
       if (Math.abs(delta) < 3) return;
       wheelAccum += delta;
       if (Math.abs(wheelAccum) >= 30) {
-        // Skip translate page (index 6) — only reachable from Piko AI.
-        let next = (page + (wheelAccum > 0 ? 1 : PAGE_NAMES.length - 1)) % PAGE_NAMES.length;
-        if (next === TRANSLATE_PAGE) {
-          next = (next + (wheelAccum > 0 ? 1 : PAGE_NAMES.length - 1)) % PAGE_NAMES.length;
-        }
-        setPage(next);
+        setPage(adjacentEnabledPage(wheelAccum > 0 ? 1 : -1));
         startProgress();
         wheelAccum = 0;
         wheelUsed = true;
@@ -12558,8 +11829,6 @@ function bindInteractions(): void {
     { passive: false },
   );
 
-  // Seek by pointer. A drag tracks the pointer exactly; a plain click lets the
-  // fill glide to the new spot instead of snapping the line there.
   let scrubMoved = false;
   const ratioFromEvent = (event: PointerEvent): number => {
     const rect = seek.getBoundingClientRect();
@@ -12573,8 +11842,6 @@ function bindInteractions(): void {
   };
   seek.addEventListener("pointerdown", (event) => {
     if (!media.active) return;
-    // Do not move the bar yet: until the pointer actually moves this is a
-    // click, and a click should ease into place rather than jump.
     scrubMoved = false;
     seek.classList.remove("is-gliding");
     seek.classList.add("is-dragging");
@@ -12606,15 +11873,11 @@ function bindInteractions(): void {
   });
 
   shelfClear.addEventListener("click", () => {
-    // With a selection the bin removes only what was picked; with none it
-    // clears the tray, which is the behaviour people already expect.
     if (selectedShelf.size > 0) {
       removeSelectedShelf();
       return;
     }
     throwShelfAway();
-    // Clear the store now, while the throw is still in the air. Waiting 440ms
-    // could erase a new file dropped during that window.
     if (isTauri) void invoke("shelf_clear").catch(() => {});
     else {
       shelf = [];
@@ -12622,13 +11885,18 @@ function bindInteractions(): void {
     }
   });
 
-  // Empty space in the tray drops the selection, like clicking beside a file.
   shelfDrop.addEventListener("pointerdown", (event) => {
     const target = event.target as Element;
     if (target === shelfDrop || target === shelfGrid) clearShelfSelection();
   });
 
-  peek.addEventListener("click", () => {
+  peek.addEventListener("click", (event) => {
+    if (
+      notch.classList.contains("is-agent-ask") ||
+      (event.target as Element | null)?.closest(".agent-ask")
+    ) {
+      return;
+    }
     openNotch(0);
   });
 
@@ -12640,7 +11908,6 @@ function bindInteractions(): void {
   });
 
   artImg.addEventListener("error", () => {
-    // The platform marks own their own error path (they draw a tile instead).
     if (platformArt) return;
     art.classList.remove("has-art");
     setArtImages(null);
@@ -12651,7 +11918,7 @@ function bindInteractions(): void {
   window.addEventListener("drop", (event) => event.preventDefault());
 }
 
-// ---------- event wiring ----------
+/* event wiring */
 
 async function setupNative(): Promise<void> {
   if (!isTauri) return;
@@ -12663,10 +11930,6 @@ async function setupNative(): Promise<void> {
     await listen<boolean>("piko://auto-minimize", (event) => {
       autoMinimized = event.payload;
       window.clearTimeout(autoMinTimer);
-      // Shrinking is the visible one, so it waits a beat: a probe that only
-      // grazes a tab strip used to drop the bar to the 96px pill and grow it
-      // straight back, which read as the idle notch glitching. Growing back is
-      // immediate; only a latch that actually holds may shrink the shell.
       if (!autoMinimized) {
         updateEffectiveMinimal();
         return;
@@ -12685,9 +11948,6 @@ async function setupNative(): Promise<void> {
       window.setTimeout(() => (aiExpanded ? aiInputInline : aiInput).focus(), 120);
     });
     await listen<void>("piko://open-ai", () => {
-      // Already open: only take focus. Re-running openAi() reset `aiExpanded`
-      // and collapsed the transcript, which read as the panel "reopening" on
-      // its own every time the shortcut or tray item fired.
       if (mode === "ai") {
         const field = aiInputInline.offsetWidth > 0 ? aiInputInline : aiInput;
         field.focus();
@@ -12704,9 +11964,6 @@ async function setupNative(): Promise<void> {
       if (!media.active) return;
       const tick = event.payload;
 
-      // Compensate for IPC + event delivery latency: the position was measured
-      // at measuredAtMs (unix ms). If the track was playing at that moment,
-      // advance the position by however much time has elapsed since then.
       const nowMs = Date.now();
       const ipcElapsed = tick.playing ? Math.max(0, (nowMs - tick.measuredAtMs) / 1000) : 0;
       const adjustedPosition = tick.position + ipcElapsed;
@@ -12715,12 +11972,6 @@ async function setupNative(): Promise<void> {
       const delta = adjustedPosition - predicted;
       const playingChanged = tick.playing !== media.playing;
 
-      // Sync when:
-      //  - playing state flipped (pause/resume)
-      //  - clock is drifting forward by >300ms (accumulated lag)
-      //  - position jumped back >1s (seek or track restart)
-      // A seek we just made is exempt for a beat: the session keeps reporting
-      // the pre-seek position until it catches up, which snapped the bar back.
       const settling = performance.now() - lastSeekAt < 1100;
       const drifted = !tick.playing || delta > 0.3 || delta < -1.0;
       if (playingChanged || (!settling && drifted)) {
@@ -12732,10 +11983,10 @@ async function setupNative(): Promise<void> {
       }
     });
     await listen<BatteryInfo>("piko://battery", (event) => setBattery(event.payload));
-    // Windows notification centre. A build without package identity cannot read
-    // it; the backend answers `available: false` and the ring keeps Piko's own
-    // notes instead of pretending.
+    let systemNotesBusy = false;
     window.setInterval(async () => {
+      if (systemNotesBusy) return;
+      systemNotesBusy = true;
       try {
         const feed = await invoke<SystemFeed>("system_notes", { limit: 8 });
         const nextStatus = feed.available ? "on" : feed.status;
@@ -12746,47 +11997,58 @@ async function setupNative(): Promise<void> {
           }
         }
         if (!feed.available) return;
+        const seed = !systemNotesSeeded;
+        systemNotesSeeded = true;
+        const now = Date.now();
+        const agentBusy = remoteAgents.length > 0;
         for (const item of [...feed.items].reverse()) {
-          pushNote({
-            id: `sys:${item.id}`,
-            app: item.app || "Windows",
-            title: item.title || "Notification",
-            body: item.body || "",
-            at: item.at || Date.now(),
-            tone: "info",
-          });
+          const stale = !item.at || now - item.at > 60_000;
+          pushNote(
+            {
+              id: `sys:${item.id}`,
+              app: item.app || "Windows",
+              title: item.title || "Notification",
+              body: item.body || "",
+              at: item.at || now,
+              tone: "info",
+              icon: item.icon ?? null,
+            },
+            seed || stale || agentBusy,
+          );
         }
       } catch {
-        /* an older core without the command: stay quiet */
+      } finally {
+        systemNotesBusy = false;
       }
-    }, 9000);
+    }, 800);
+    await listen<{ scale: number; auto: boolean }>("piko://notch-size", (event) => {
+      const { scale, auto } = event.payload;
+      if (prefs.notchScale === scale && prefs.notchScaleAuto === auto) return;
+      prefs = { ...prefs, notchScale: scale, notchScaleAuto: auto };
+      writePrefs(prefs);
+      notch.style.setProperty("--notch-idle-scale", String(scale / 100));
+      repositionHudTooltip();
+      updateFootprint();
+    });
     await listen<DeviceInfo>("piko://device", (event) => setDevice(event.payload));
     await listen<AgentSession[]>("piko://agents", (event) => updateAgentList(event.payload));
+    await listen<AgentApproval[]>("piko://agent-approvals", (event) => setAgentApprovals(event.payload));
     await listen<AgentActivity>("piko://agent-activity", (event) => {
       const { session, kind } = event.payload;
       if (kind === "waiting") {
-        showAgentPeek(session, true);
+        window.clearTimeout(waitingPeekTimer);
+        waitingPeekTimer = window.setTimeout(() => {
+          if (!agentApprovals.length) showAgentPeek(session, true);
+        }, 320);
       } else if (kind === "done" || kind === "error") {
-        if (mode === "idle" || (mode === "peek" && peekKind === "agent")) {
-          showAgentPeek(session, false);
-        }
         window.setTimeout(() => {
           if (remoteAgents.some((agent) => agent.id === session.id && agent.status === session.status)) {
             updateAgentList(remoteAgents.filter((agent) => agent.id !== session.id));
           }
         }, 9000);
-      } else if (kind === "working") {
-        if (mode === "idle") {
-          showAgentPeek(session, false);
-        } else if (mode === "peek" && peekKind === "agent" && peekSession?.id === session.id) {
-          showAgentPeek(session, false);
-        }
       }
     });
     await listen<ShelfItem[]>("piko://shelf", (event) => setShelf(event.payload));
-    // Thumbnails arrive one by one. Updating the matching item in place means a
-    // slow preview can never replace the shelf with a list that predates the
-    // latest drop (the old full-snapshot approach could hide a new card).
     await listen<ShelfItem>("piko://shelf-thumb", (event) => {
       const updated = event.payload;
       const index = shelf.findIndex((item) => item.path === updated.path);
@@ -12817,29 +12079,13 @@ async function setupNative(): Promise<void> {
         }
         return;
       }
-      // A path that is being dropped again is a fresh card, not the one still
-      // flying to the bin: stop hiding it before the add snapshot arrives.
       for (const path of payload?.paths ?? []) removingShelf.delete(path);
-      // …and render right away. The add snapshot can beat this event across
-      // the bridge, and a card that was already in the model would otherwise
-      // stay hidden until the next shelf event — which may never come. That is
-      // the drop that "never appeared".
       renderShelf();
       splashShelf(payload?.x, payload?.y);
     });
 
-    // The overlay reports every line it shows, so the notch always carries the
-    // live instruction instead of a copy that could drift from the overlay's.
     await listen<{ text?: string; bad?: boolean }>("piko://ocr-hint", (event) => {
-      // A line from the session that just ended is not a new session: showing
-      // it would put the OCR bar (and its sentence) back on an idle notch.
       if (performance.now() - ocrClosedAt < 500) return;
-      // No visible session and no recent request for one: this line is the
-      // overlay talking to itself after a session already ended. `ocrStartedAt`
-      // is 0 until the user asks for a scan, and `performance.now()` is also
-      // small right after launch — comparing them made the first 8 seconds of
-      // every start look like an active session, which is why the scan bar
-      // appeared on an idle notch by itself.
       if (
         mode !== "ocr" &&
         (ocrStartedAt === 0 || performance.now() - ocrStartedAt > 8000)
@@ -12856,23 +12102,13 @@ async function setupNative(): Promise<void> {
         typeof payload === "object" && payload !== null && "text" in payload
           ? (payload as { text: string }).text
           : "";
-      // The read succeeded, so the notch goes back to whatever it was showing —
-      // but not before the "Copied" line has been readable. The shell is still
-      // wearing the OCR line at this instant, so the question below is asked of
-      // the mode the session took over, not of the current one.
       const intoAi = mode === "ai" || ocrReturnMode === "ai";
       if (mode === "ocr") {
         ocrCopied = true;
         window.clearTimeout(ocrEndTimer);
-        // The overlay paints "Copied …" only once the backend call returns,
-        // which is after this event: give the line a full second on screen
-        // before the bar collapses, or the confirmation is never read.
         ocrEndTimer = window.setTimeout(endOcrSession, 1500);
       }
       if (!text) return;
-      // OCR only feeds a chat that the user already has open. Opening the panel
-      // here made every successful read look like Ask Piko had a mind of its
-      // own; the text is already on the clipboard either way.
       if (!intoAi) return;
       if (aiInputInline.offsetWidth > 0 && !aiCard.hidden) {
         aiInputInline.value = aiInputInline.value ? `${aiInputInline.value}\n${text}` : text;
@@ -12900,12 +12136,8 @@ async function setupNative(): Promise<void> {
       openAiTranslate(text);
     });
 
-    // A cancelled OCR session restores the shell exactly as it was. It must
-    // not answer by opening the chat: Esc is the user saying "never mind".
     await listen("piko://ocr-cancelled", () => {
       ocrClosedAt = performance.now();
-      // A successful read ends the session twice; the copy confirmation is
-      // still on the notch and owns it until its own timer ends the session.
       if (ocrCopied) return;
       endOcrSession();
     });
@@ -12917,6 +12149,8 @@ async function setupNative(): Promise<void> {
     seenDeviceName = snapshot.device.connected ? snapshot.device.name : "";
     deviceReady = true;
     updateAgentList(snapshot.agents);
+    const pending = await invoke<AgentApproval[]>("agent_approvals").catch(() => []);
+    if (pending.length) setAgentApprovals(pending);
     setShelf(snapshot.shelf);
     setClips(snapshot.clips ?? []);
     updateFootprint();
@@ -12925,7 +12159,42 @@ async function setupNative(): Promise<void> {
   }
 }
 
-// ---------- demo ----------
+function bindTooltips(): () => void {
+  const strip = (root: ParentNode): void => {
+    if (root instanceof HTMLElement) {
+      if (root.hasAttribute("title")) root.removeAttribute("title");
+      if (root.hasAttribute("data-tip")) root.removeAttribute("data-tip");
+    }
+    root.querySelectorAll<HTMLElement>("[title], [data-tip]").forEach((el) => {
+      el.removeAttribute("title");
+      el.removeAttribute("data-tip");
+    });
+  };
+  strip(notch);
+  const titleObserver = new MutationObserver((mutations) => {
+    for (const mutation of mutations) {
+      if (mutation.type === "attributes" && mutation.target instanceof HTMLElement) {
+        strip(mutation.target);
+      } else if (mutation.type === "childList") {
+        mutation.addedNodes.forEach((node) => {
+          if (node instanceof HTMLElement) strip(node);
+        });
+      }
+    }
+  });
+  titleObserver.observe(notch, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["title", "data-tip"],
+  });
+  repositionHudTooltip = () => {};
+  return () => {
+    titleObserver.disconnect();
+  };
+}
+
+/* demo */
 
 function demoSvgArt(): string {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120">
@@ -13051,13 +12320,16 @@ function setupDemo(): void {
       : tabParam === "timer"
         ? 2
         : tabParam === "calendar"
-          ? 3
-          : tabParam === "todo" || tabParam === "note"
-            ? 4
-            : 0;
+          ? 3            : tabParam === "todo" || tabParam === "note"
+              ? 4
+              : tabParam === "weather"
+                ? 6
+                : tabParam === "github"
+                  ? 7
+                  : tabParam === "social"
+                    ? 8
+                    : 0;
   setPage(initialPage, false);
-  // Bare flags (`?demo&open`) carry an empty value, so test the key, not the
-  // value: the demo links used for visual QA open with a flag and nothing else.
   if (params.has("open")) {
     window.setTimeout(() => {
       openNotch(initialPage);
@@ -13088,7 +12360,6 @@ function setupDemo(): void {
     window.setTimeout(() => showBrightnessPeek(0.45), 420);
   }
 
-  // A small handle for visual QA from the browser panel.
   (window as unknown as Record<string, unknown>).piko = {
     open: (tab = 0) => openNotch(tab),
     close: goIdle,
@@ -13142,8 +12413,6 @@ function setupDemo(): void {
         canNext: true,
         canPrev: true,
       }),
-    // Simulates the media poll Piko gets from Windows, so the lyric clock can
-    // be exercised from the browser panel (seek forward, repeat, rewind).
     poll: (position: number) =>
       setMedia({ ...media, active: true, playing: true, position }),
     drop: (x?: number, y?: number) => splashShelf(x, y),
@@ -13178,10 +12447,11 @@ function demoWaiting(): AgentSession {
   };
 }
 
-// ---------- boot ----------
+/* boot */
 
 function boot(): void {
-  tabDots.forEach((dot, index) => {
+  tabDots.forEach((dot) => {
+    const index = Number(dot.dataset.page);
     if (!dot.querySelector("svg")) {
       dot.innerHTML = `<span class="dot" aria-hidden="true"></span>${icon(TAB_GLYPHS[index] ?? "music")}`;
     }
@@ -13206,14 +12476,36 @@ function boot(): void {
   setAiBotForm("listening");
   bindTodo();
   bindMoney();
+  bindWeather();
+  bindSysmon();
+  bindGithub();
+  bindSocial();
+  window.addEventListener("piko:social-count", () => {
+    if (mode === "open" && page === SOCIAL_PAGE) updateFootprint();
+  });
   prefs = readPrefs();
+  hideHudTooltip = bindTooltips();
   applyPrefs();
   bindNote();
-  syncDesktopClock(prefs.desktopClock);
+  bindPrayer({
+    notify: ({ id, title, body: noteBody, at }) =>
+      pushNote({ id, app: "Prayer", title, body: noteBody, at, tone: "reminder" }),
+    chime,
+    openSettings: openSettingsWindow,
+    pauseMedia: () => {
+      if (media.playing) control("toggle");
+    },
+  });
   onPrefsChange((next) => {
     prefs = next;
     applyPrefs();
-    syncDesktopClock(next.desktopClock);
+    if (
+      page === PRAYER_PAGE &&
+      !next.notchPages.some((entry) => entry.id === "prayer" && entry.enabled)
+    ) {
+      setPage(enabledPageIndices()[0] ?? 0);
+    }
+    if (!next.hudTooltips) hideHudTooltip();
   });
   clockTimer = window.setInterval(updateClock, 1000);
   renderVolume();
@@ -13222,34 +12514,23 @@ function boot(): void {
   setShelfPane("files");
   bindTray(shelfGrid);
   bindTray(clipList);
-  // The notch grows over ~720ms when the lyrics panel opens, so the first
-  // alignment would leave the live line above or below centre until the next
-  // lyric change. Re-centre whenever the viewport's real height changes.
   if (typeof ResizeObserver !== "undefined") {
     new ResizeObserver(() => {
       if (lyricsOpen) alignLyrics(true);
     }).observe(lyricsViewport);
   }
-  // Native boot never goes through setupDemo(), so mark the first page active.
   setPage(0, false);
 
-  // The pill advances even while the shell sits collapsed.
   window.setInterval(() => {
     if (mode === "open" || !media.active || !lyricsData) return;
     syncLyrics(currentPosition() * 1000);
   }, 420);
-  // Keep the slider honest and answer the Windows volume keys even while the
-  // notch is collapsed. syncVolume() throttles itself and ignores our own
-  // writes, so this loop is safe to run all the time.
   window.setInterval(() => {
     void syncVolume();
-  }, 420);
-  // Brightness rides the same idea at a slower beat: the WMI read is a COM
-  // round trip rather than an open endpoint, and syncBrightness() is what
-  // stops it dead on a machine with no adjustable panel.
+  }, 120);
   window.setInterval(() => {
     void syncBrightness();
-  }, 700);
+  }, 180);
 
   if (DEMO) {
     setupDemo();
@@ -13259,9 +12540,6 @@ function boot(): void {
     });
   }
 
-  // The first frame has been laid out: let the shell in. Two frames, so the
-  // visible frame is the finished notch instead of a half-built one, and the
-  // timer is the promise if the frame loop is busy booting.
   requestAnimationFrame(() => {
     requestAnimationFrame(() => document.body.classList.add("is-ready"));
   });
@@ -13276,8 +12554,6 @@ function boot(): void {
   });
 }
 
-// Dev harness only: the browser preview can exercise the answer-file parser and
-// its card without a desktop shell. Stripped from a production build.
 if (import.meta.env.DEV) {
   (window as unknown as Record<string, unknown>).__piko = {
     parseAnswerFiles,

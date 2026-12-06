@@ -38,11 +38,10 @@ arboard = "3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "ico"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls", "system-proxy"] }
 tokio = { version = "1", features = ["time"] }
-windows-future = "0.3"
+sysinfo = "0.33"
 windows = { version = "0.62", features = [
   "ApplicationModel",
   "Foundation",
-  "Foundation_Collections",
   "Graphics_Imaging",
   "Media_Control",
   "Media_Ocr",
@@ -50,7 +49,6 @@ windows = { version = "0.62", features = [
   "Storage_Streams",
   "Win32_Media_Audio",
   "Win32_Media_Audio_Endpoints",
-  "Storage_Streams",
   "UI_Notifications",
   "UI_Notifications_Management",
   "Win32_Foundation",
@@ -71,18 +69,18 @@ windows = { version = "0.62", features = [
   "Win32_Storage_FileSystem",
   "Win32_Graphics_Gdi",
   "Win32_Graphics_Dwm",
-  "Win32_Storage_Xps",
   "Win32_Graphics_Direct3D",
   "Win32_Graphics_Direct3D11",
-  "Win32_Graphics_Direct3D_Fxc",
-  "Win32_Graphics_DirectComposition",
   "Win32_Graphics_Dxgi",
   "Win32_Graphics_Dxgi_Common",
-  "Win32_Graphics_Imaging",
   "Win32_UI_HiDpi",
-  "Win32_UI_Magnification"
 ] }
 wasapi = "0.15"
 rustfft = "6"
 whatlang = "0.18.0"
 zip = { version = "4.2.0", default-features = false }
+
+# `tauri::test::mock_app` lets the approval relay be exercised with `cargo test`
+# instead of opening the notch; the feature is test-only.
+[dev-dependencies]
+tauri = { version = "2", features = ["test"] }

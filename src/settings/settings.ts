@@ -6,45 +6,27 @@
 // listener writes changes back to localStorage, where the notch picks them up.
 
 import "./settings.css";
-import "./skills-marketplace.css";
-import "./clock-pane.css";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { icon, type GlyphName } from "../lib/icons";
-import { COLORS, SHAPES, mountBot, type BotShape, type BotView } from "../notch/bot";
 import {
+  COLORS,
+  SHAPES,
+  mountBot,
+  type BotColor,
+  type BotShape,
+  type BotView,
+} from "../notch/bot";
+import {
+  NOTCH_PAGES,
   PREFS_KEY,
   readPrefs,
   writePrefs,
+  type NotchPageId,
   type Prefs,
   type PrefKey,
-  type SkillItem,
 } from "../lib/prefs";
-import {
-  CLOCK_COLORS,
-  CLOCK_FONTS,
-  CLOCK_NUMERALS,
-  CLOCK_OPACITY_MAX,
-  CLOCK_OPACITY_MIN,
-  CLOCK_SCALE_MAX,
-  CLOCK_SCALE_MIN,
-  CLOCK_STRETCH_MAX,
-  CLOCK_STRETCH_MIN,
-  clampClockOpacity,
-  clampClockScale,
-  clampClockStretch,
-  clearClockMetricsCache,
-  clockFont,
-  clockFontSupportsStretch,
-  formatClockDate,
-  formatClockTime,
-  measureClockInkMetrics,
-  resolveClockStretch,
-  toClockDigits,
-  type ClockFontId,
-  type ClockNumeralId,
-} from "../lib/clock";
 import { canonicalHotkey, hotkeyChips, keyFromEvent, parseHotkey } from "../lib/hotkeys";
 import { mountSwitches } from "../lib/switch";
 import {
@@ -57,8 +39,15 @@ import {
   providerMeta,
   type AiModel,
 } from "../lib/ai-providers";
+import {
+  AI_RETRY_BUDGET_MS,
+  aiBackoffDelay,
+  isExhaustedAiError,
+  isTransientAiError,
+} from "../lib/ai-retry";
 import { HOLIDAY_COUNTRIES } from "../lib/holidays";
-import { mountMarketplace, unmountMarketplace } from "./skills-marketplace";
+import { mountSocialPane, syncSocialPane, unmountSocialPane } from "./social-pane";
+import "./social-pane.css";
 
 const isTauri = "__TAURI_INTERNALS__" in window;
 
@@ -81,8 +70,10 @@ const HOTKEY_DEFAULTS: Record<HotkeyKey, string> = {
   translateShortcut: "tab",
 };
 
+type SwitchKey = BoolKey | "startWithWindows";
+
 type Row =
-  | { kind: "switch"; key: BoolKey; name: string; desc?: string }
+  | { kind: "switch"; key: SwitchKey; name: string; desc?: string }
   | {
       kind: "seg";
       key: PrefKey;
@@ -102,21 +93,11 @@ type Row =
       suffix?: string;
     }
   | {
-      kind: "range";
-      key: NumKey;
-      name: string;
-      desc?: string;
-      min: number;
-      max: number;
-      step: number;
-      suffix?: string;
-    }
-  | {
       kind: "menu";
       key: PrefKey;
       name: string;
       desc?: string;
-      options: (string | { value: string; label: string; free?: boolean })[];
+      options: (string | { value: string; label: string; free?: boolean; glyph?: GlyphName })[];
     }
   | {
       kind: "input";
@@ -126,11 +107,14 @@ type Row =
       placeholder?: string;
       type?: "text" | "password";
     }
+  | { kind: "city"; key: "prayerCity"; name: string }
   | { kind: "color"; key: PrefKey; name: string; desc?: string }
   | { kind: "hotkey"; key: HotkeyKey; name: string; desc?: string };
 
 type Group = {
   label?: string;
+  className?: string;
+  headingAction?: string;
   rows?: Row[];
   /* raw markup dropped inside the card (previews, grids, the month sheet) */
   html?: string;
@@ -154,6 +138,7 @@ type Pane = {
 
 let prefs: Prefs = readPrefs();
 let active = "general";
+let startWithWindows = false;
 
 /* Pane history behind the ‹ › capsule. Picking a new pane after stepping back
    drops the forward branch, the way a browser does; the buttons read their
@@ -310,7 +295,13 @@ const PANES: Pane[] = [
             ],
           },
           { kind: "switch", key: "clockSeconds", name: "Seconds" },
-          { kind: "switch", key: "showDate", name: "Date" },
+        ],
+      },
+      {
+        label: "Startup & Window",
+        rows: [
+          { kind: "switch", key: "startWithWindows", name: "Start with Windows" },
+          { kind: "switch", key: "settingsPreloader", name: "Preloader animation" },
         ],
       },
     ],
@@ -329,7 +320,120 @@ const PANES: Pane[] = [
           { kind: "hotkey", key: "translateShortcut", name: "Translate" },
           { kind: "hotkey", key: "ocrShortcut", name: "Screen OCR" },
         ],
-        note: "Click a key to change it. Esc cancels, Delete resets.",
+      },
+    ],
+  },
+  {
+    id: "notch",
+    title: "In Your Notch",
+    glyph: "widgets",
+    tint: "#30d158",
+    build: () => [
+      {
+        label: "Resting size",
+        html: notchScaleHTML(),
+      },
+      {
+        label: "Pages",
+        headingAction: `<button class="group-action" type="button" data-reset-notch-pages
+          aria-label="Restore default page order" title="Restore default page order">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 7a5 5 0 1 1 1.5 5.2"/><path d="M3 3.5V7h3.5"/></svg>
+          <span>Reset</span>
+        </button>`,
+        html: notchPagesHTML(),
+      },
+    ],
+  },
+  {
+    id: "prayer",
+    title: "Prayer",
+    glyph: "prayer",
+    tint: "#ffd60a",
+    build: () => [
+      {
+        label: "Location",
+        className: "prayer-location-group",
+        rows: [
+          {
+            kind: "seg",
+            key: "prayerLocation",
+            name: "Location",
+            options: [
+              { value: "city", label: "Manual" },
+              { value: "my-location", label: "My location" },
+            ],
+          },
+          {
+            kind: "city",
+            key: "prayerCity",
+            name: "City",
+          },
+          {
+            kind: "menu",
+            key: "prayerReligion",
+            name: "Religion",
+            options: [
+              { value: "islam", label: "Islam", glyph: "mosque" },
+              { value: "christianity", label: "Christianity", glyph: "cross" },
+              { value: "judaism", label: "Judaism", glyph: "starDavid" },
+              { value: "hinduism", label: "Hinduism", glyph: "om" },
+              { value: "buddhism", label: "Buddhism", glyph: "dharmachakra" },
+              { value: "sikhism", label: "Sikhism", glyph: "khanda" },
+              { value: "confucianism", label: "Confucianism", glyph: "yinYang" },
+            ],
+          },
+          {
+            kind: "menu",
+            key: "prayerMethod",
+            name: "Method",
+            options: [
+              { value: "20", label: "Kemenag RI" },
+              { value: "1", label: "Karachi" },
+              { value: "2", label: "ISNA" },
+              { value: "3", label: "Muslim World League" },
+              { value: "4", label: "Umm al-Qura" },
+              { value: "5", label: "Egyptian General Authority" },
+              { value: "13", label: "Türkiye" },
+            ],
+          },
+        ],
+      },
+      {
+        label: "Reminders",
+        rows: [
+          { kind: "switch", key: "prayerReminder", name: "At prayer time" },
+          { kind: "switch", key: "prayerPreReminder", name: "10 minutes before" },
+          { kind: "switch", key: "prayerSound", name: "Sound" },
+          { kind: "switch", key: "prayerPauseMedia", name: "Pause media at prayer time" },
+        ],
+      },
+      {
+        label: "Fine-tune prayer",
+        className: "prayer-islam-only",
+        rows: [
+          {
+            kind: "menu",
+            key: "prayerFineTune",
+            name: "Prayer",
+            options: [
+              { value: "all", label: "All prayers" },
+              { value: "fajr", label: "Fajr" },
+              { value: "dhuhr", label: "Dhuhr" },
+              { value: "asr", label: "Asr" },
+              { value: "maghrib", label: "Maghrib" },
+              { value: "isha", label: "Isha" },
+            ],
+          },
+          {
+            kind: "step",
+            key: "prayerShift",
+            name: "Shift",
+            min: -60,
+            max: 60,
+            step: 1,
+            suffix: " min",
+          },
+        ],
       },
     ],
   },
@@ -348,6 +452,12 @@ const PANES: Pane[] = [
               ${styleCard("classic", "Classic")}
               ${styleCard("floating", "Floating")}
             </div>
+            <div class="glass-switch-row">
+              <span class="row-text">
+                <span class="row-name">Liquid Glass</span>
+              </span>
+              ${switchHTML("liquidGlass", "Liquid Glass")}
+            </div>
           </section>`,
         },
         {
@@ -356,14 +466,16 @@ const PANES: Pane[] = [
             <h2 class="group-label">Piko AI</h2>
             <div class="card bot-card">
               <div class="bot-block">
-                <div class="bot-block-head">
+                <div class="bot-picker-row">
                   <span class="row-name">Shape</span>
+                  ${botShapePicker()}
                 </div>
-                <div class="bot-shapes" role="group" aria-label="Piko AI shape">${botShapeTiles()}</div>
               </div>
               <div class="bot-block">
-                <div class="bot-block-head"><span class="row-name">Colour</span></div>
-                <div class="bot-colors" role="group" aria-label="Piko AI colour">${botColorSwatches()}</div>
+                <div class="bot-picker-row">
+                  <span class="row-name">Colour</span>
+                  ${botColorPicker()}
+                </div>
               </div>
             </div>
           </section>`,
@@ -389,7 +501,7 @@ const PANES: Pane[] = [
             {
               kind: "seg",
               key: "aiGlow",
-              name: "Shelf & AI",
+              name: "Accent & Glow",
               options: [
                 { value: "blue", label: "Blue" },
                 { value: "violet", label: "Violet" },
@@ -417,89 +529,11 @@ const PANES: Pane[] = [
                 { value: "custom", label: "Custom" },
               ],
             },
-            { kind: "switch", key: "syncGradient", name: "Follow Shelf & AI" },
-            { kind: "switch", key: "liquidGlass", name: "Liquid glass" },
+            { kind: "switch", key: "syncGradient", name: "Follow Accent & Glow" },
           ],
         },
       ];
     },
-  },
-  {
-    id: "clock",
-    title: "Desktop Clock",
-    glyph: "clock",
-    tint: "#ff9f0a",
-    build: () => [
-      { bare: clockPreviewHTML() },
-      {
-        label: "Clock",
-        rows: [
-          { kind: "switch", key: "desktopClock", name: "Desktop Clock" },
-          {
-            kind: "seg",
-            key: "clockAlign",
-            name: "Position",
-            options: [
-              { value: "top-center", label: "Top" },
-              { value: "center", label: "Center" },
-            ],
-          },
-          {
-            kind: "seg",
-            key: "clockLayer",
-            name: "Layer",
-            options: [
-              { value: "top", label: "Above windows" },
-              { value: "desktop", label: "On desktop" },
-            ],
-          },
-          { kind: "switch", key: "clockClickThrough", name: "Click-through" },
-          {
-            kind: "switch",
-            key: "clockLocked",
-            name: "Lock clock",
-            desc: "Hide hover controls and ignore cursor",
-          },
-        ],
-      },
-      {
-        bare: clockGroup(
-          "Font & Style",
-          clockFontTilesHTML() +
-            rowHTML({
-              kind: "range",
-              key: "clockFontScale",
-              name: "Scale",
-              min: CLOCK_SCALE_MIN,
-              max: CLOCK_SCALE_MAX,
-              step: 1,
-              suffix: "%",
-            }) +
-            (clockFontSupportsStretch(prefs.clockFont, prefs.clockNumerals)
-              ? rowHTML({
-                  kind: "range",
-                  key: "clockStretch",
-                  name: "Stretch",
-                  min: CLOCK_STRETCH_MIN,
-                  max: CLOCK_STRETCH_MAX,
-                  step: 1,
-                  suffix: "%",
-                })
-              : ""),
-        ),
-      },
-      { bare: clockGroup("Numbers", clockNumeralTilesHTML()) },
-      { bare: clockGroup("Color", clockColorHTML()) },
-      {
-        bare: clockGroup(
-          "Date & Time",
-          [
-            rowHTML({ kind: "switch", key: "clockFormat24", name: "24-hour time" }),
-            rowHTML({ kind: "switch", key: "clockDateShow", name: "Show date" }),
-          ].join(""),
-        ),
-      },
-    ],
   },
   {
     id: "display",
@@ -522,32 +556,18 @@ const PANES: Pane[] = [
             ],
           },
           { kind: "switch", key: "showBars", name: "Playing bars" },
-          { kind: "switch", key: "ring", name: "Status ring" },
         ],
       },
     ],
   },
   {
-    id: "music",
-    title: "Music",
-    glyph: "music",
-    tint: "#ff375f",
-    build: () => [
-      {
-        label: "Now playing",
-        rows: [
-          { kind: "switch", key: "showArt", name: "Album art" },
-          { kind: "switch", key: "showProgress", name: "Progress" },
-        ],
-      },
-      {
-        label: "Lyrics",
-        rows: [
-          { kind: "switch", key: "lyrics", name: "Lyrics panel" },
-          { kind: "switch", key: "compactLyrics", name: "Line in the bar" },
-        ],
-      },
-    ],
+    id: "social",
+    title: "Social",
+    glyph: "social",
+    tint: "#0a84ff",
+    // The account list is dynamic (it is the tab's card order), so the pane
+    // hands the renderer one empty slot and fills it after the pane lands.
+    build: () => [{ bare: `<div id="social-pane-root"></div>` }],
   },
   {
     id: "widgets",
@@ -578,14 +598,6 @@ const PANES: Pane[] = [
             })),
           },
         ],
-      },
-      {
-        label: "Timer",
-        rows: [{ kind: "switch", key: "timerChime", name: "Chime at zero" }],
-      },
-      {
-        label: "Notifications",
-        rows: [{ kind: "switch", key: "notesQuiet", name: "Quiet notes" }],
       },
     ],
   },
@@ -630,17 +642,15 @@ const PANES: Pane[] = [
       { bare: aboutHero() },
       {
         html: `
+          <button class="info-row wn-open-row" type="button" data-whats-new>
+            <span class="info-label">What's New</span>
+            <span class="wn-chevron" aria-hidden="true"></span>
+          </button>
           <div class="info-row"><span class="info-label">Version</span><span class="info-value">0.1.0</span></div>
-          <div class="info-row"><span class="info-label">Developer</span><span class="info-value">rfkisctt</span></div>
-          <div class="info-row"><span class="info-label">Lyrics</span><span class="info-value">LRCLIB</span></div>`,
-      },
-      {
-        label: "Release notes",
-        html: `
-          <button class="row wn-open-row" type="button" data-whats-new>
-            <span class="row-text">
-              <span class="row-name">What's New</span>
-            </span>
+          <div class="info-row"><span class="info-label">Author</span><span class="info-value">rfkisctt</span></div>
+          <button class="info-row about-contributing" type="button" data-contributing>
+            <span class="info-label">Contributing</span>
+            ${contributorPreview()}
             <span class="wn-chevron" aria-hidden="true"></span>
           </button>`,
       },
@@ -650,7 +660,7 @@ const PANES: Pane[] = [
     id: "ai",
     title: "Piko AI",
     glyph: "ai",
-    tint: "#bf5af2",
+    tint: "#8e8e93",
     build: () => {
       const provider = normalizeProviderId(prefs.aiProvider);
       const list = modelOptions(provider);
@@ -660,7 +670,11 @@ const PANES: Pane[] = [
           label: "Assistant",
           rows: [
             { kind: "switch", key: "aiEnabled", name: "Piko AI" },
-            { kind: "switch", key: "aiCloseOnBlur", name: "Close on blur" },
+          ],
+        },
+        {
+          label: "Model & Provider",
+          rows: [
             {
               kind: "menu",
               key: "aiProvider",
@@ -670,11 +684,31 @@ const PANES: Pane[] = [
                 label: entry.name,
               })),
             },
+            { kind: "menu", key: "aiModel", name: "Model", options: list },
+            {
+              kind: "input",
+              key: "aiEndpoint",
+              name: "Endpoint",
+              placeholder: endpoint,
+            },
+            {
+              kind: "input",
+              key: "aiApiKey",
+              name: "API key",
+              desc: `${apiKeyHelp(provider)} Stored on this device only.`,
+              placeholder: apiKeyPlaceholder(provider),
+              type: "password",
+            },
           ],
-        },
-        {
-          label: "Agent aura",
-          rows: [{ kind: "switch", key: "agentAura", name: "Full-screen aura" }],
+          html: `<div class="row">
+            <span class="row-text"><span class="row-name">Test model</span></span>
+            <button class="ai-test-btn" type="button" data-ai-test data-state="idle" aria-label="Test model">
+              <span class="ai-test-face ai-test-label">Test</span>
+              <span class="ai-test-face ai-test-spinner" aria-hidden="true"></span>
+              <span class="ai-test-face ai-test-check" aria-hidden="true">${icon("check")}</span>
+              <span class="ai-test-face ai-test-error" aria-hidden="true">${icon("close")}</span>
+            </button>
+          </div>`,
         },
         {
           label: "Desktop agent",
@@ -695,53 +729,8 @@ const PANES: Pane[] = [
             { kind: "switch", key: "agentNativeCursor", name: "Native agent cursor" },
           ],
         },
-        {
-          label: "Model",
-          rows: [
-            { kind: "menu", key: "aiModel", name: "Model", options: list },
-            {
-              kind: "input",
-              key: "aiEndpoint",
-              name: "Endpoint",
-              placeholder: endpoint,
-            },
-          ],
-          // The model count and the row the list opens on, on its own line:
-          // squeezed beside the picker it wrapped to three.
-          note: modelSummary(provider),
-        },
-        {
-          label: "Connection",
-          html: `<div class="row">
-            <span class="row-text">
-              <span class="row-name">Test model</span>
-              <span class="row-desc ai-test-status" data-ai-test-status>Send one small prompt.</span>
-            </span>
-            <button class="ai-test-btn" type="button" data-ai-test>Test</button>
-          </div>`,
-        },
-        {
-          label: "API key",
-          rows: [
-            {
-              kind: "input",
-              key: "aiApiKey",
-              name: "Key",
-              placeholder: apiKeyPlaceholder(provider),
-              type: "password",
-            },
-          ],
-          note: `${apiKeyHelp(provider)} Stored on this device only.`,
-        },
       ];
     },
-  },
-  {
-    id: "skills-mcp",
-    title: "Skills & MCP",
-    glyph: "agents",
-    tint: "#5e5ce6",
-    build: () => buildSkillsMcpGroups(),
   },
 ];
 
@@ -756,33 +745,20 @@ function apiKeyPlaceholder(provider: string): string {
   if (!providerMeta(provider)?.env) return "optional";
   return provider === "google" ? "AIzaSy..." : "sk-...";
 }
-/* ── Skills & MCP Marketplace ─────────────────────────────────────── */
-
-function buildSkillsMcpGroups(): Group[] {
-  // renderPane() mounts the component right after the pane markup lands, so
-  // the pane only has to provide its slot. Mounting it here as well used to
-  // fire a second request and briefly replaced the freshly rendered list.
-  return [
-    {
-      bare: `<div id="mk-marketplace-root"></div>`,
-    },
-  ];
-}
-
-/* The order a new user should meet the notch in: the shell first, then the
-   keys, the look, what sits in the bar, the extras, the assistant, and About
-   last. Every pane here exists; nothing is listed ahead of its feature. */
+/* The order a new user should meet the notch in: the shell, keys, prayer,
+   appearance, what sits in the bar, the extras, the assistant, and About. */
 const PANE_ORDER = [
   "general",
   "shortcuts",
+  "notch",
+  "prayer",
   "appearance",
-  "clock",
   "display",
+  "social",
   "music",
   "widgets",
   "hud",
   "ai",
-  "skills-mcp",
   "about",
 ];
 
@@ -793,8 +769,77 @@ PANES.sort((a, b) => PANE_ORDER.indexOf(a.id) - PANE_ORDER.indexOf(b.id));
 /* ── markup builders ──────────────────────────────────────────────── */
 
 /* A slot for the macOS / iOS Switch component, mounted by React. */
-function switchHTML(key: BoolKey, label: string): string {
-  return `<span class="lg-slot" data-switch="${key}" data-switch-label="${label}"></span>`;
+function switchHTML(key: string, label: string): string {
+  return `<span class="lg-slot" data-switch="${escapeAttr(key)}" data-switch-label="${escapeAttr(label)}"></span>`;
+}
+
+function notchScaleHTML(): string {
+  return `<div class="row notch-scale-row">
+    <span class="row-text">
+      <span class="row-name">Closed notch</span>
+    </span>
+    <span class="notch-scale-control">
+      <span class="step notch-scale-stepper" data-notch-scale-stepper>
+        <button class="step-btn" type="button" data-notch-scale-action="decrease" aria-label="Decrease closed notch size"${prefs.notchScale <= 50 ? " disabled" : ""}>−</button>
+        <output class="step-value notch-scale-value" data-notch-scale-value>${prefs.notchScale}%</output>
+        <button class="step-btn" type="button" data-notch-scale-action="increase" aria-label="Increase closed notch size"${prefs.notchScale >= 150 ? " disabled" : ""}>+</button>
+      </span>
+      <button class="notch-scale-auto" type="button" data-notch-scale-action="auto"
+        aria-pressed="${prefs.notchScaleAuto}" aria-label="Reset closed notch size to Auto (85%)" title="Reset to Auto (85%)">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 7a5 5 0 1 1 1.5 5.2"/><path d="M3 3.5V7h3.5"/></svg>
+      </button>
+    </span>
+  </div>`;
+}
+
+function notchPagesHTML(): string {
+  const rows = prefs.notchPages
+    .map((setting, index) => {
+      const page = NOTCH_PAGES.find((candidate) => candidate.id === setting.id);
+      if (!page) return "";
+      const label = escapeAttr(page.label);
+      return `<div class="row notch-page-row" data-notch-page-id="${page.id}">
+        <button class="notch-page-drag" type="button" data-notch-page-drag
+          aria-label="Drag to reorder ${label}" title="Drag to reorder">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="5" cy="4" r="1"/><circle cx="11" cy="4" r="1"/><circle cx="5" cy="8" r="1"/><circle cx="11" cy="8" r="1"/><circle cx="5" cy="12" r="1"/><circle cx="11" cy="12" r="1"/></svg>
+        </button>
+        <span class="row-name notch-page-name">${label}</span>
+        <span class="notch-page-controls">
+          ${switchHTML(`notch-page:${page.id}`, `Show ${page.label}`)}
+          <button class="notch-page-move" type="button" data-notch-page-move="up"
+            data-notch-page-id="${page.id}" aria-label="Move ${label} up"${index === 0 ? " disabled" : ""}>
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 10 4-4 4 4"/></svg>
+          </button>
+          <button class="notch-page-move" type="button" data-notch-page-move="down"
+            data-notch-page-id="${page.id}" aria-label="Move ${label} down"${index === prefs.notchPages.length - 1 ? " disabled" : ""}>
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+          </button>
+        </span>
+      </div>`;
+    })
+    .join("");
+  return `<div class="notch-page-list" data-notch-page-list>
+    ${rows}
+    <span class="notch-page-status" role="status" aria-live="polite" data-notch-page-status></span>
+  </div>`;
+}
+
+function notchPageIdFromSwitch(key: string): NotchPageId | null {
+  const prefix = "notch-page:";
+  if (!key.startsWith(prefix)) return null;
+  return NOTCH_PAGES.find((page) => page.id === key.slice(prefix.length))?.id ?? null;
+}
+
+function syncNotchPageSwitchDisabled(): void {
+  const enabledPages = prefs.notchPages.filter((page) => page.enabled);
+  content.querySelectorAll<HTMLElement>('[data-switch^="notch-page:"]').forEach((slot) => {
+    const pageId = notchPageIdFromSwitch(slot.dataset.switch ?? "");
+    const control = slot.querySelector<HTMLButtonElement>(".lg-switch");
+    if (control) {
+      control.disabled =
+        pageId !== null && enabledPages.length === 1 && enabledPages[0].id === pageId;
+    }
+  });
 }
 
 function segHTML(row: Extract<Row, { kind: "seg" }>): string {
@@ -864,14 +909,16 @@ function priceBadgeHTML(free: boolean): string {
 }
 
 function menuItemHTML(
-  option: string | { value: string; label: string; free?: boolean },
+  option: string | { value: string; label: string; free?: boolean; glyph?: GlyphName },
   recommended = false,
 ): string {
   const value = typeof option === "string" ? option : option.value;
   const label = typeof option === "string" ? option : option.label;
   const free = typeof option === "string" ? undefined : option.free;
+  const glyph = typeof option === "string" ? undefined : option.glyph;
   const search = `${value} ${label}`.toLowerCase();
   const price = free === undefined ? "" : priceBadgeHTML(free);
+  const iconMarkup = glyph ? `<span class="menu-item-glyph">${icon(glyph)}</span>` : "";
   const best = recommended
     ? `<span class="menu-badge is-best" aria-label="Piko's pick">${BADGE_STAR}<span class="menu-badge-word">Best</span></span>`
     : "";
@@ -879,6 +926,7 @@ function menuItemHTML(
      two, or none — otherwise every row staggered by the width of its icons. */
   return `<button class="menu-item" type="button" role="option" aria-selected="false"
     data-value="${escapeAttr(value)}" data-search="${escapeAttr(search)}">
+    ${iconMarkup}
     <span class="menu-item-label">${escapeAttr(label)}</span>
     <span class="menu-item-badges">${best}${price}</span>
     <span class="menu-item-check" aria-hidden="true">
@@ -919,10 +967,11 @@ function menuHTML(row: Extract<Row, { kind: "menu" }>): string {
     value: typeof option === "string" ? option : option.value,
     label: typeof option === "string" ? option : option.label,
     free: typeof option === "string" ? undefined : option.free,
+    glyph: typeof option === "string" ? undefined : option.glyph,
   }));
   const current = options.find((option) => option.value === value) ?? options[0];
   const markBest = row.key === "aiModel";
-  return `<div class="row">
+  return `<div class="row${row.key === "prayerMethod" ? " prayer-islam-only" : ""}">
     <span class="row-text">
       <span class="row-name">${row.name}</span>
       ${row.desc ? `<span class="row-desc" data-desc="${row.key}">${row.desc}</span>` : ""}
@@ -954,8 +1003,37 @@ function inputHTML(row: {
       ${row.desc ? `<span class="row-desc" data-desc="${row.key}">${row.desc}</span>` : ""}
     </span>
     <span class="input-wrap">
-      <input class="row-input" type="${type}" data-input="${row.key}" value="${current}" placeholder="${row.placeholder ?? ""}" spellcheck="false" autocomplete="off" />
+      <input class="row-input" type="${type}" data-input="${row.key}" value="${escapeAttr(current)}" placeholder="${escapeAttr(row.placeholder ?? "")}" spellcheck="false" autocomplete="off" />
     </span>
+  </div>`;
+}
+
+function cityHTML(row: Extract<Row, { kind: "city" }>): string {
+  const current = String(prefs[row.key] ?? "");
+  const country = prefs.prayerCountry;
+  const coordinates =
+    prefs.prayerLatitude !== null && prefs.prayerLongitude !== null
+      ? `data-latitude="${prefs.prayerLatitude}" data-longitude="${prefs.prayerLongitude}"`
+      : "";
+  const options = `<button class="menu-item prayer-city-menu-item" type="button" role="option"
+      aria-selected="false" data-value="${escapeAttr(current)}" data-country="${escapeAttr(country)}"
+      ${coordinates}
+      data-search="${escapeAttr(`${current} ${country}`.toLowerCase())}">
+      <span class="menu-item-label">${escapeAttr(current)}</span>
+      <span class="prayer-city-menu-region">${escapeAttr(country)}</span>
+      <span class="menu-item-check" aria-hidden="true">
+        <svg viewBox="0 0 12 12"><path d="M2.4 6.3 4.9 8.8 9.6 3.5"/></svg>
+      </span>
+    </button>`;
+  return `<div class="row prayer-city-row">
+    <span class="row-text"><span class="row-name">${row.name}</span></span>
+    <div class="menu prayer-city-menu" data-menu="${row.key}" data-value="${escapeAttr(current)}">
+      <button class="menu-btn" type="button" aria-haspopup="listbox" aria-expanded="false" aria-label="City: ${escapeAttr(current)}, ${escapeAttr(country)}">
+        <span class="menu-label">${escapeAttr(`${current} · ${country}`)}</span>
+        <span class="menu-chevron" aria-hidden="true"></span>
+      </button>
+      <template class="menu-template">${options}</template>
+    </div>
   </div>`;
 }
 
@@ -1045,233 +1123,17 @@ function rowHTML(row: Row): string {
       return segHTML(row);
     case "step":
       return stepHTML(row);
-    case "range":
-      return rangeHTML(row);
     case "menu":
       return menuHTML(row);
     case "input":
       return inputHTML(row);
+    case "city":
+      return cityHTML(row);
     case "color":
       return colorHTML(row);
     case "hotkey":
       return hotkeyHTML(row);
   }
-}
-
-/* ── Desktop Clock pane ─────────────────────────────────────────────
-   The pane keeps its prose to a minimum: switches, tiles, icons and two
-   dropdowns say what they do, and the preview is the explanation. Nothing here
-   duplicates the material: Liquid glass or Solid layer is read from
-   Appearance, never chosen a second time. */
-
-function clockGroup(label: string, body: string): string {
-  return `<section class="group"><h2 class="group-label">${label}</h2><div class="card">${body}</div></section>`;
-}
-
-/* The preview is the widget at Settings scale, on the same wallpaper crop the
-   rest of this panel uses, so the material reads as the notch's material. */
-function clockPreviewHTML(): string {
-  return `<section class="group dc-preview-group">
-    <div class="card dc-preview-card">
-      <div class="dc-preview-wall">
-        <div class="dc-preview-plate" id="dc-preview-plate" data-material="solid">
-          <span class="dc-preview-date" id="dc-preview-date"></span>
-          <span class="dc-preview-time">
-            <span id="dc-preview-digits">12:34</span>
-            <em id="dc-preview-meridiem">PM</em>
-          </span>
-        </div>
-      </div>
-      <div class="dc-preview-foot">
-        <span class="dc-material"><i class="dc-material-dot" aria-hidden="true"></i><span data-clock-material>Solid Layer</span></span>
-        <span class="dc-preview-actions">
-          <button class="dc-edit-btn dc-edit-btn--ghost" type="button" data-clock-top>Top</button>
-          <button class="dc-edit-btn dc-edit-btn--ghost" type="button" data-clock-center>Center</button>
-          <button class="dc-edit-btn" type="button" data-clock-edit>Edit on desktop</button>
-        </span>
-      </div>
-    </div>
-  </section>`;
-}
-
-function clockFontTilesHTML(): string {
-  const current = prefs.clockFont;
-  return `<div class="dc-fonts" role="group" aria-label="Typeface">${CLOCK_FONTS.map(
-    (font) => `<button class="dc-font${font.id === current ? " is-on" : ""}" type="button"
-      data-clock-font="${font.id}" aria-pressed="${font.id === current}" aria-label="${escapeAttr(font.label)}" title="${escapeAttr(font.label)}">
-      <span class="dc-font-sample" style="font-family:${escapeAttr(font.family)}, system-ui, ${font.generic};font-weight:${font.weight};font-stretch:${font.stretch};letter-spacing:${font.tracking / 100}em;font-synthesis:none">12</span>
-    </button>`,
-  ).join("")}</div>`;
-}
-
-function clockNumeralTilesHTML(): string {
-  const current = prefs.clockNumerals;
-  return `<div class="dc-numerals" role="group" aria-label="Numeral system">${CLOCK_NUMERALS.map(
-    (set) => `<button class="dc-numeral${set.id === current ? " is-on" : ""}" type="button"
-      data-clock-numerals="${set.id}" aria-pressed="${set.id === current}">
-      <span class="dc-numeral-sample" style="font-family:${escapeAttr(set.fallback)}, system-ui, sans-serif">${set.sample}</span>
-      <span class="dc-numeral-name">${set.label}</span>
-    </button>`,
-  ).join("")}</div>`;
-}
-
-function clockColorHTML(): string {
-  const opacity = clampClockOpacity(prefs.clockColorOpacity);
-  const isClear = opacity === 0;
-  const color = String(prefs.clockColor).toLowerCase();
-  const isPreset = !isClear && CLOCK_COLORS.some((entry) => entry.value.toLowerCase() === color);
-  const clearBtn = `<button class="dc-swatch dc-swatch--clear${isClear ? " is-on" : ""}" type="button" data-clock-clear
-    aria-pressed="${isClear}" aria-label="Clear transparent glass" title="Clear glass (0% tint)"></button>`;
-  const swatches = CLOCK_COLORS.map((entry) => {
-    const on = !isClear && entry.value.toLowerCase() === color;
-    return `<button class="dc-swatch${on ? " is-on" : ""}" type="button" data-clock-swatch="${entry.value}"
-      style="--swatch:${escapeAttr(entry.value)}" aria-pressed="${on}" aria-label="${escapeAttr(entry.label)}" title="${escapeAttr(entry.label)}"></button>`;
-  }).join("");
-  const custom = `<label class="dc-swatch-picker${!isClear && !isPreset ? " is-on" : ""}" title="Custom color">
-    <input type="color" data-clock-color-picker value="${escapeAttr(color)}" aria-label="Custom clock color" />
-  </label>`;
-  const opacitySlider = rowHTML({
-    kind: "range",
-    key: "clockColorOpacity",
-    name: "Opacity",
-    min: CLOCK_OPACITY_MIN,
-    max: CLOCK_OPACITY_MAX,
-    step: 1,
-    suffix: "%",
-  });
-  return `<div class="dc-swatches" role="group" aria-label="Clock color">${clearBtn}${swatches}${custom}</div>${opacitySlider}`;
-}
-
-function rangeValueText(key: NumKey, value: number, suffix?: string): string {
-  switch (key) {
-    case "clockStretch":
-      return `${clampClockStretch(value)}%`;
-    case "clockFontScale":
-      return `${clampClockScale(value)}%`;
-    case "clockColorOpacity":
-      return `${clampClockOpacity(value)}%`;
-    default:
-      return `${value}${suffix ?? ""}`;
-  }
-}
-
-function rangeHTML(row: Extract<Row, { kind: "range" }>): string {
-  const value =
-    row.key === "clockStretch"
-      ? clampClockStretch(Number(prefs[row.key]))
-      : row.key === "clockFontScale"
-        ? clampClockScale(Number(prefs[row.key]))
-        : row.key === "clockColorOpacity"
-          ? clampClockOpacity(Number(prefs[row.key]))
-          : Number(prefs[row.key]);
-  return `<div class="row dc-range-row">
-    <span class="row-text">
-      <span class="row-name">${row.name}</span>
-      ${row.desc ? `<span class="row-desc">${row.desc}</span>` : ""}
-    </span>
-    <span class="dc-range">
-      <input class="dc-range-input" type="range" data-range="${row.key}" data-suffix="${row.suffix ?? ""}"
-        min="${row.min}" max="${row.max}" step="${row.step}" value="${value}" aria-label="${row.name}" />
-      <span class="dc-range-value" data-range-value="${row.key}">${rangeValueText(row.key, value, row.suffix)}</span>
-    </span>
-  </div>`;
-}
-
-function paintClockColor(value: string): void {
-  const opacity = clampClockOpacity(prefs.clockColorOpacity);
-  const isClear = opacity === 0;
-  const hex = value.toLowerCase();
-  const isPreset = !isClear && CLOCK_COLORS.some((entry) => entry.value.toLowerCase() === hex);
-  const clearBtn = content.querySelector<HTMLElement>("[data-clock-clear]");
-  if (clearBtn) {
-    clearBtn.classList.toggle("is-on", isClear);
-    clearBtn.setAttribute("aria-pressed", String(isClear));
-  }
-  content.querySelectorAll<HTMLElement>("[data-clock-swatch]").forEach((btn) => {
-    const on = !isClear && btn.dataset.clockSwatch?.toLowerCase() === hex;
-    btn.classList.toggle("is-on", on);
-    btn.setAttribute("aria-pressed", String(on));
-  });
-  const picker = content.querySelector<HTMLInputElement>("[data-clock-color-picker]");
-  if (picker) {
-    picker.value = hex;
-    picker.closest<HTMLElement>(".dc-swatch-picker")?.classList.toggle("is-on", !isClear && !isPreset);
-  }
-  const opInput = content.querySelector<HTMLInputElement>('[data-range="clockColorOpacity"]');
-  const opOut = content.querySelector<HTMLElement>('[data-range-value="clockColorOpacity"]');
-  if (opInput) opInput.value = String(opacity);
-  if (opOut) opOut.textContent = `${opacity}%`;
-}
-
-/* The preview uses the exact same ink-height normalization as the desktop
-   window so switching fonts or numerals never jumps big or small here either. */
-function refreshClockPreview(): void {
-  if (active !== "clock") return;
-  const plate = document.getElementById("dc-preview-plate");
-  const digits = document.getElementById("dc-preview-digits");
-  const meridiemEl = document.getElementById("dc-preview-meridiem");
-  const dateEl = document.getElementById("dc-preview-date");
-  const material = document.querySelector<HTMLElement>("[data-clock-material]");
-  const topBtn = content.querySelector<HTMLButtonElement>("[data-clock-top]");
-  const centerBtn = content.querySelector<HTMLButtonElement>("[data-clock-center]");
-  if (!plate || !digits || !meridiemEl || !dateEl) return;
-
-  const now = new Date();
-  const time = formatClockTime(now, prefs.clockFormat24);
-  const digitsText = toClockDigits(time.time, prefs.clockNumerals);
-  const meridiem = !prefs.clockFormat24 ? time.meridiem : "";
-  meridiemEl.textContent = meridiem;
-  meridiemEl.hidden = meridiem.length === 0;
-
-  dateEl.hidden = !prefs.clockDateShow;
-  dateEl.textContent = prefs.clockDateShow
-    ? toClockDigits(formatClockDate(now, "dddd, d MMMM"), prefs.clockNumerals)
-    : "";
-
-  const stretchPct = clampClockStretch(prefs.clockStretch);
-  const scaleFactor = clampClockScale(prefs.clockFontScale) / 100;
-  const stretchPlan = resolveClockStretch(prefs.clockFont, prefs.clockNumerals, stretchPct);
-  const font = clockFont(prefs.clockFont);
-  const family = stretchPlan.effectiveFamily;
-  const metrics = measureClockInkMetrics(
-    family,
-    stretchPlan.effectiveWeight,
-    font.stretch,
-    prefs.clockNumerals,
-    stretchPlan.effectiveTracking / 100,
-  );
-
-  plate.dataset.material = prefs.liquidGlass ? "glass" : "solid";
-  plate.style.setProperty("--p-font", family);
-  plate.style.setProperty("--p-weight", String(stretchPlan.effectiveWeight));
-  plate.style.setProperty("--p-font-stretch", font.stretch);
-  plate.style.setProperty("--p-tracking", `${stretchPlan.effectiveTracking / 100}em`);
-  plate.style.setProperty("--p-color", prefs.clockColor);
-  plate.style.setProperty("--p-tint-pct", `${clampClockOpacity(prefs.clockColorOpacity)}%`);
-
-  const targetDigitH = 36 * scaleFactor;
-  const plateW = plate.clientWidth || 220;
-  const plateH = plate.clientHeight || 126;
-  const dateH = dateEl.hidden ? 0 : dateEl.offsetHeight || 13;
-  const availW = Math.max(40, plateW - 20 - (meridiem ? 18 : 0));
-  const availH = Math.max(24, plateH - dateH - 12);
-
-  digits.textContent = digitsText;
-  const baseSize = (targetDigitH * stretchPlan.sizeFactor) / Math.max(metrics.inkHeightPerPx, 0.35);
-  const maxByWidth = availW / Math.max(1, metrics.sampleWidthPerPx * stretchPlan.scaleX);
-  const maxByHeight = availH / Math.max(0.35, metrics.inkHeightPerPx * stretchPlan.scaleY);
-  const size = Math.max(12, Math.min(baseSize, maxByWidth, maxByHeight));
-  const wrapH = Math.ceil(size * metrics.inkHeightPerPx * stretchPlan.scaleY + 6);
-  plate.style.setProperty("--p-stretch-x", String(stretchPlan.scaleX));
-  plate.style.setProperty("--p-stretch-y", String(stretchPlan.scaleY));
-  plate.style.setProperty("--p-size", `${size}px`);
-  plate.style.setProperty("--p-wrap-h", `${wrapH}px`);
-
-  const materialName = prefs.liquidGlass ? "Liquid Glass" : "Solid Layer";
-  if (material) material.textContent = materialName;
-  if (topBtn) topBtn.hidden = prefs.clockAlign === "top-center" || prefs.clockAlign === "top";
-  if (centerBtn) centerBtn.hidden = prefs.clockAlign === "center";
-  plate.title = `${materialName} · ${font.label}`;
 }
 
 /* ── shortcut editor ──────────────────────────────────────────────── */
@@ -1465,13 +1327,16 @@ function applyChipChoice(choice: HotkeyModifier | null): void {
 }
 
 function groupHTML(group: Group): string {
-  const label = group.label ? `<h2 class="group-label">${group.label}</h2>` : "";
+  const label = group.label
+    ? group.headingAction
+      ? `<div class="group-heading"><h2 class="group-label">${group.label}</h2>${group.headingAction}</div>`
+      : `<h2 class="group-label">${group.label}</h2>`
+    : "";
   if (group.bare) return group.bare;
-  const body = group.html
-    ? `<div class="card">${group.html}</div>`
-    : `<div class="card">${(group.rows ?? []).map(rowHTML).join("")}</div>`;
+  const rowsHtml = (group.rows ?? []).map(rowHTML).join("");
+  const body = `<div class="card">${rowsHtml}${group.html ?? ""}</div>`;
   const note = group.note ? `<p class="row-foot">${group.note}</p>` : "";
-  return `<section class="group">${label}${body}${note}</section>`;
+  return `<section class="group${group.className ? ` ${group.className}` : ""}">${label}${body}${note}</section>`;
 }
 
 function placeThumb(seg: HTMLElement, immediate = false): void {
@@ -1506,21 +1371,37 @@ let activeMenu: ActiveMenu | null = null;
 
 function closeMenu(): void {
   if (!activeMenu) return;
-  const { wrap, pop } = activeMenu;
+  const { wrap, pop, key } = activeMenu;
   pop.remove();
   wrap.classList.remove("is-open");
   wrap.querySelector(".menu-btn")?.setAttribute("aria-expanded", "false");
   activeMenu = null;
+  if (key === "prayerCity") {
+    window.clearTimeout(prayerCitySearchTimer);
+    prayerCitySearchController?.abort();
+    prayerCitySearchController = null;
+    prayerCitySearchId += 1;
+  }
+  paintBotPreviews();
 }
 
 function placeMenu(wrap: HTMLElement, pop: HTMLElement): void {
   const rect = wrap.getBoundingClientRect();
   const frame = win.getBoundingClientRect();
   const pad = 8;
+  const visualPicker = wrap.hasAttribute("data-visual-picker");
+  if (visualPicker) pop.classList.add("is-visual-picker");
+  if (wrap.dataset.menu === "prayerCity") pop.classList.add("is-prayer-city");
   /* A row with badges spends 70px on them plus 12px on the check mark. At the
      old 196px floor that left ~110px for the name, so every long model name
      ended in an ellipsis. */
-  const minWidth = pop.querySelector(".menu-item-badges .menu-badge") ? 256 : 196;
+  const minWidth = visualPicker
+    ? 148
+    : wrap.dataset.menu === "prayerCity"
+      ? 260
+      : pop.querySelector(".menu-item-badges .menu-badge")
+      ? 256
+      : 196;
   const width = Math.max(rect.width, minWidth);
   const height = pop.offsetHeight || 12;
   const left = Math.min(Math.max(pad, rect.right - width), frame.width - width - pad);
@@ -1540,45 +1421,51 @@ function modelMenuItems(provider: string): string {
 function syncApiCopy(provider: string): void {
   const desc = content.querySelector<HTMLElement>('[data-desc="aiApiKey"]');
   const input = content.querySelector<HTMLInputElement>('[data-input="aiApiKey"]');
-  if (desc) desc.textContent = apiKeyHelp(provider);
+  if (desc) desc.textContent = `${apiKeyHelp(provider)} Stored on this device only.`;
   if (input) input.placeholder = apiKeyPlaceholder(provider);
 }
 
-function updateModelCopy(provider: string): void {
-  const desc = content.querySelector<HTMLElement>('[data-desc="aiModel"]');
-  if (desc) desc.textContent = modelSummary(provider);
-}
-
-function modelSummary(provider: string): string {
-  const list = modelOptions(provider);
-  if (!list.length) return "No models for this provider yet.";
-  const best = list[0];
-  // One short line: how many models there are, and the one the list opens on.
-  // Free rows already carry a badge, so repeating one here only added noise.
-  return `${list.length} models · ${best.label}`;
-}
+let aiTestResetTimer = 0;
 
 function resetAiTestStatus(): void {
-  const status = content.querySelector<HTMLElement>("[data-ai-test-status]");
-  if (!status) return;
-  status.className = "row-desc ai-test-status";
-  status.textContent = "Send one small prompt to confirm this model really answers.";
+  window.clearTimeout(aiTestResetTimer);
+  const button = content.querySelector<HTMLButtonElement>("[data-ai-test]");
+  if (!button) return;
+  button.dataset.state = "idle";
+  button.disabled = false;
+  button.removeAttribute("title");
+  button.setAttribute("aria-label", "Test model");
 }
 
 async function testAiModel(button: HTMLElement): Promise<void> {
-  const status = content.querySelector<HTMLElement>("[data-ai-test-status]");
+  const control = button as HTMLButtonElement;
   const provider = normalizeProviderId(prefs.aiProvider);
   const model = prefs.aiModel;
   const apiKey = prefs.aiApiKey;
   const label = providerLabel(provider);
-  const setStatus = (text: string, cls = ""): void => {
-    if (!status) return;
-    status.textContent = text;
-    status.className = `row-desc ai-test-status ${cls}`.trim();
+  const setState = (state: "idle" | "busy" | "ok" | "error", message = ""): void => {
+    control.dataset.state = state;
+    control.disabled = state === "busy";
+    control.title = message;
+    control.setAttribute(
+      "aria-label",
+      message ||
+        (state === "ok" ? "Model tested" : state === "error" ? "Test failed" : "Test model"),
+    );
+  };
+  const settleOk = (): void => {
+    setState("ok");
+    window.clearTimeout(aiTestResetTimer);
+    // A check is a receipt, not a permanent state: after a beat the button
+    // returns to "Test" so the same model can be tested again.
+    aiTestResetTimer = window.setTimeout(() => {
+      if (control.dataset.state === "ok") setState("idle");
+    }, 1600);
   };
 
+  window.clearTimeout(aiTestResetTimer);
   if (!apiKey && !isLocalProvider(provider)) {
-    setStatus("Fill in the API key below, then test again.", "is-bad");
+    setState("error", "Fill in the API key below, then test again.");
     return;
   }
 
@@ -1593,29 +1480,32 @@ async function testAiModel(button: HTMLElement): Promise<void> {
         })
       : new Promise((resolve) => setTimeout(resolve, 650));
 
-  const transientOf = (error: unknown): boolean =>
-    /(503|429|UNAVAILABLE|overloaded|high demand|timed? ?out|econnreset)/i.test(String(error || ""));
+  // Same policy as chat and the agent: a provider spike is retried with
+  // exponential backoff. A manual test gets half the budget so the button is
+  // not held for a minute and a half; a sibling model gets a third of that.
+  const retryUntil = async (useModel: string, budgetMs: number): Promise<void> => {
+    const deadline = Date.now() + budgetMs;
+    for (let round = 0; ; round++) {
+      try {
+        await ask(useModel);
+        return;
+      } catch (error) {
+        if (!isTransientAiError(error) || isExhaustedAiError(error)) throw error;
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) throw error;
+        await new Promise((resolve) =>
+          setTimeout(resolve, Math.min(aiBackoffDelay(round), remaining)),
+        );
+      }
+    }
+  };
 
-  button.setAttribute("disabled", "true");
-  button.classList.add("is-busy");
-  setStatus(`Menguji ${label} · ${model}…`, "is-busy");
-  const started = performance.now();
+  setState("busy");
   try {
     // A 503 from Gemini is a spike, not a broken key, so the test rides it out
     // instead of reporting a failure the user cannot act on.
-    for (let attempt = 0; ; attempt++) {
-      try {
-        await ask(model);
-        break;
-      } catch (error) {
-        if (!transientOf(error) || attempt >= 2) throw error;
-        setStatus(`Model is busy, retrying (${attempt + 1}/2)…`, "is-busy");
-        await new Promise((resolve) => setTimeout(resolve, 700 * (attempt + 1)));
-        setStatus(`Menguji ${label} · ${model}…`, "is-busy");
-      }
-    }
-    const ms = Math.round(performance.now() - started);
-    setStatus(`✓ ${model} answered (${ms} ms). This model is ready to use.`, "is-ok");
+    await retryUntil(model, Math.round(AI_RETRY_BUDGET_MS / 2));
+    settleOk();
   } catch (error) {
     const raw = String(error || "");
     // The Rust side already lifts the provider's own sentence out of its JSON
@@ -1625,42 +1515,37 @@ async function testAiModel(button: HTMLElement): Promise<void> {
       .replace(/\s+/g, " ")
       .trim();
     const short = clean.length > 160 ? `${clean.slice(0, 160)}…` : clean;
-    if (!transientOf(raw)) {
+    if (!isTransientAiError(raw)) {
       if (/(api key|unauthorized|401|403|invalid.*key|permission)/i.test(raw)) {
-        setStatus(`✗ ${label} rejected the API key. Make sure the key belongs to a ${label} account.`, "is-bad");
+        setState(
+          "error",
+          `${label} rejected the API key. Make sure the key belongs to a ${label} account.`,
+        );
       } else {
-        setStatus(`✗ ${short || "The model did not answer."}`, "is-bad");
+        setState("error", short || "The model did not answer.");
       }
       return;
     }
 
     /* The model is saturated, but a sibling free model often is not. Walking
-       them here turns "is everything busy?" into an answer: this names the one that
-       still works, so the user can just pick it. */
+       them here turns "is everything busy?" into an answer: if one replies, the
+       button lands on a checkmark instead of a failure. */
     const alternates = (AI_FALLBACK_MODELS[provider] ?? [])
       .filter((entry) => entry.value !== model && isFreeModel(provider, entry.value))
       .slice(0, 3);
     for (const alt of alternates) {
-      setStatus(`Model is full, trying ${alt.label}…`, "is-busy");
       try {
-        await ask(alt.value);
-        const ms = Math.round(performance.now() - started);
-        setStatus(
-          `✓ ${model} is full (503), but ${alt.label} answered (${ms} ms). Switch to ${alt.label} above.`,
-          "is-ok",
-        );
+        await retryUntil(alt.value, Math.round(AI_RETRY_BUDGET_MS / 6));
+        settleOk();
         return;
       } catch {
         /* try the next one */
       }
     }
-    setStatus(
-      `✗ ${label} is refusing requests (503 — model full), including ${alternates.length} other free models. That comes from the provider, not from your API key. Try again later.`,
-      "is-bad",
+    setState(
+      "error",
+      `${label} is refusing requests (503 — model full), including ${alternates.length} other free models. That comes from the provider, not from your API key. Try again later.`,
     );
-  } finally {
-    button.removeAttribute("disabled");
-    button.classList.remove("is-busy");
   }
 }
 
@@ -1692,7 +1577,6 @@ function refreshAiPane(): void {
   }
   const endpoint = content.querySelector<HTMLInputElement>('[data-input="aiEndpoint"]');
   if (endpoint) endpoint.value = prefs.aiEndpoint;
-  updateModelCopy(provider);
   syncApiCopy(provider);
 }
 
@@ -1720,7 +1604,6 @@ function syncProvider(provider: string): void {
     const input = content.querySelector<HTMLInputElement>('[data-input="aiEndpoint"]');
     if (input) input.value = endpoint;
   }
-  updateModelCopy(id);
   syncApiCopy(id);
   resetAiTestStatus();
 }
@@ -1730,11 +1613,43 @@ function chooseMenuItem(item: HTMLElement): void {
   const { wrap, pop, key } = activeMenu;
   const value = item.dataset.value ?? "";
   if (!value) return;
-  setPref(key, value as Prefs[PrefKey]);
+  const cityCountry = key === "prayerCity" ? item.dataset.country?.trim() : undefined;
+  if (key === "prayerCity") {
+    if (!cityCountry) {
+      showPrayerCityStatus(pop, "Country information is missing. Search again.");
+      return;
+    }
+    const latitude = Number(item.dataset.latitude);
+    const longitude = Number(item.dataset.longitude);
+    const hasCoordinates =
+      Number.isFinite(latitude) &&
+      Math.abs(latitude) <= 90 &&
+      Number.isFinite(longitude) &&
+      Math.abs(longitude) <= 180;
+    setPrefs({
+      prayerCity: value,
+      prayerCountry: cityCountry,
+      prayerLocation: "city",
+      prayerLatitude: hasCoordinates ? latitude : null,
+      prayerLongitude: hasCoordinates ? longitude : null,
+    });
+    syncPrayerLocationRows();
+  } else {
+    setPref(key, value as Prefs[PrefKey]);
+    if (key === "prayerReligion") syncPrayerLocationRows();
+  }
   wrap.dataset.value = value;
   const label = wrap.querySelector<HTMLElement>(".menu-label");
-  const picked = item.querySelector(".menu-item-label")?.textContent ?? "";
-  if (label) label.textContent = picked;
+  const picked = item.dataset.label ?? item.querySelector(".menu-item-label")?.textContent ?? "";
+  if (wrap.dataset.visualPicker === "botShape") {
+    if (label) label.innerHTML = botShapePreview(value, 26);
+    wrap.querySelector(".menu-btn")?.setAttribute("aria-label", `Mascot shape: ${picked}`);
+  } else if (label) {
+    label.textContent = cityCountry ? `${picked} · ${cityCountry}` : picked;
+  }
+  if (cityCountry) {
+    wrap.querySelector(".menu-btn")?.setAttribute("aria-label", `City: ${picked}, ${cityCountry}`);
+  }
   if (key === "aiModel") {
     const free = modelOptions(normalizeProviderId(prefs.aiProvider)).find((model) => model.value === value)?.free;
     setTriggerBadge(wrap, free);
@@ -1764,6 +1679,11 @@ function openMenu(wrap: HTMLElement): void {
      the input — which read as a glitch. */
   const list = document.createElement("div");
   list.className = "menu-list";
+  if (key === "prayerCity") {
+    pop.setAttribute("role", "group");
+    list.setAttribute("role", "listbox");
+    list.setAttribute("aria-label", "City search results");
+  }
   Array.from(pop.children).forEach((node) => list.appendChild(node));
   pop.appendChild(list);
 
@@ -1777,26 +1697,51 @@ function openMenu(wrap: HTMLElement): void {
 
   /* Long catalogues (OpenRouter, Vercel, DeepInfra) need a way in. The field
      is part of the popup, not the page, so it never moves the form around. */
-  if (items.length > 12) {
+  const prayerCity = key === "prayerCity";
+  if (items.length > 12 || prayerCity) {
     pop.classList.add("has-search");
     const search = document.createElement("input");
     search.className = "menu-search";
     search.type = "search";
-    search.placeholder = `Search ${items.length} items…`;
+    search.placeholder = prayerCity ? "Search city…" : `Search ${items.length} items…`;
     search.spellcheck = false;
     search.autocomplete = "off";
-    search.setAttribute("aria-label", "Search list");
+    search.setAttribute("aria-label", prayerCity ? "Search city" : "Search list");
     pop.prepend(search);
-    const filter = (): void => {
-      const term = search.value.trim().toLowerCase();
-      items.forEach((node) => {
-        node.hidden = Boolean(term) && !(node.dataset.search ?? "").includes(term);
+    if (prayerCity) {
+      const status = document.createElement("div");
+      status.className = "prayer-city-status";
+      status.dataset.prayerCityStatus = "";
+      status.setAttribute("role", "status");
+      status.hidden = false;
+      pop.insertBefore(status, list);
+      showPrayerCityStatus(pop, "");
+      renderPrayerCityResults(pop, [{
+        name: prefs.prayerCity,
+        region: "",
+        country: prefs.prayerCountry,
+        latitude: prefs.prayerLatitude,
+        longitude: prefs.prayerLongitude,
+      }]);
+      search.addEventListener("input", () => {
+        window.clearTimeout(prayerCitySearchTimer);
+        prayerCitySearchTimer = window.setTimeout(
+          () => void searchPrayerCities(pop, search.value),
+          220,
+        );
       });
-    };
-    search.addEventListener("input", filter);
+    } else {
+      const filter = (): void => {
+        const term = search.value.trim().toLowerCase();
+        items.forEach((node) => {
+          node.hidden = Boolean(term) && !(node.dataset.search ?? "").includes(term);
+        });
+      };
+      search.addEventListener("input", filter);
+    }
     search.addEventListener("keydown", (event) => {
       if (event.key !== "Enter") return;
-      const first = items.find((node) => !node.hidden);
+      const first = Array.from(pop.querySelectorAll<HTMLElement>(".menu-item")).find((node) => !node.hidden);
       if (first) {
         event.preventDefault();
         chooseMenuItem(first);
@@ -1813,54 +1758,97 @@ function openMenu(wrap: HTMLElement): void {
   wrap.querySelector(".menu-btn")?.setAttribute("aria-expanded", "true");
   activeMenu = { wrap, pop, key };
   placeMenu(wrap, pop);
+  paintBotPreviews();
   pop.querySelector<HTMLElement>(".menu-item.is-on")?.scrollIntoView({ block: "nearest" });
   pop.querySelector<HTMLInputElement>(".menu-search")?.focus({ preventScroll: true });
 }
 
 /* ── previews ─────────────────────────────────────────────────────── */
 
-/* The character is drawn by the same code the notch uses, so a tile cannot
-   disagree with the real thing. Each tile mounts a still bot on its canvas in
-   `paintBotTiles`, which runs once the pane is in the document. */
-let botTileViews: BotView[] = [];
+/* The dropdown previews use the same canvas renderer as the live mascot. */
+let botPreviewViews: BotView[] = [];
 
-function botShapeTiles(): string {
-  return Object.entries(SHAPES)
-    .map(([shape, { label }]) => {
-      const on = prefs.botShape === shape;
-      return `<button class="bot-tile${on ? " is-on" : ""}" type="button"
-        data-bot-shape="${shape}" aria-pressed="${on}" data-bot-name="${label}">
-        <canvas class="bot-tile-canvas" width="34" height="34" aria-hidden="true"></canvas>
-        <span class="bot-tile-name">${label}</span>
-      </button>`;
-    })
-    .join("");
+function botShapePreview(shape: string, size: number): string {
+  return `<canvas class="bot-preview-canvas" data-bot-preview="${escapeAttr(shape)}" data-size="${size}"
+    width="${size}" height="${size}" aria-hidden="true"></canvas>`;
 }
 
-function botColorSwatches(): string {
-  return Object.entries(COLORS)
-    .map(([color, { label, body }]) => {
-      const on = prefs.botColor === color;
-      return `<button class="bot-swatch${on ? " is-on" : ""}" type="button"
-        data-bot-color="${color}" aria-pressed="${on}" data-bot-name="${label}">
-        <span class="bot-swatch-dot" style="background:${body}" aria-hidden="true"></span>
-        <span class="bot-swatch-name">${label}</span>
-      </button>`;
-    })
-    .join("");
+function botColorValue(): BotColor {
+  const color = prefs.botColor;
+  if (Object.prototype.hasOwnProperty.call(COLORS, color)) return color;
+  return /^#[0-9a-f]{6}$/i.test(color) ? color : "cloud";
 }
 
-function paintBotTiles(): void {
-  for (const view of botTileViews) view.destroy();
-  botTileViews = [];
-  for (const canvas of content.querySelectorAll<HTMLCanvasElement>(".bot-tile-canvas")) {
-    const shape = canvas.closest<HTMLElement>("[data-bot-shape]")?.dataset.botShape;
+function botVisualMenuItem(value: string, label: string, preview: string): string {
+  return `<button class="menu-item bot-visual-menu-item" type="button" role="option"
+    aria-label="${escapeAttr(label)}" aria-selected="false"
+    data-value="${escapeAttr(value)}" data-label="${escapeAttr(label)}" data-search="${escapeAttr(
+      `${value} ${label}`.toLowerCase(),
+    )}">
+    <span class="menu-item-label" aria-hidden="true">${preview}</span>
+    <span class="menu-item-badges"></span>
+    <span class="menu-item-check" aria-hidden="true">
+      <svg viewBox="0 0 12 12"><path d="M2.4 6.3 4.9 8.8 9.6 3.5"/></svg>
+    </span>
+  </button>`;
+}
+
+function botVisualMenu(
+  key: "botShape",
+  name: string,
+  value: string,
+  label: string,
+  preview: string,
+  options: string,
+): string {
+  return `<div class="menu bot-visual-menu" data-menu="${key}" data-visual-picker="${key}" data-value="${escapeAttr(value)}">
+    <button class="menu-btn bot-visual-picker-btn" type="button" aria-haspopup="listbox"
+      aria-expanded="false" aria-label="${escapeAttr(`${name}: ${label}`)}">
+      <span class="menu-label">${preview}</span>
+      <span class="menu-chevron" aria-hidden="true"></span>
+    </button>
+    <template class="menu-template">${options}</template>
+  </div>`;
+}
+
+function botShapePicker(): string {
+  const shape = SHAPES[prefs.botShape] ? prefs.botShape : "circle";
+  const current = SHAPES[shape];
+  const options = Object.entries(SHAPES)
+    .map(([shape, item]) => botVisualMenuItem(shape, item.label, botShapePreview(shape, 24)))
+    .join("");
+  return botVisualMenu(
+    "botShape",
+    "Mascot shape",
+    shape,
+    current.label,
+    botShapePreview(shape, 26),
+    options,
+  );
+}
+
+function botColorPicker(): string {
+  const color = botColorValue();
+  const swatch = COLORS[color as keyof typeof COLORS]?.body ?? color;
+  return `<label class="color-well bot-color-well" style="--well:${escapeAttr(swatch)}">
+    <input type="color" data-color="botColor" value="${escapeAttr(swatch)}"
+      aria-label="Piko AI colour" title="Choose Piko AI colour" />
+  </label>`;
+}
+
+function paintBotPreviews(): void {
+  for (const view of botPreviewViews) view.destroy();
+  botPreviewViews = [];
+  for (const canvas of win.querySelectorAll<HTMLCanvasElement>(".bot-preview-canvas")) {
+    const shape = canvas.dataset.botPreview;
     if (!shape) continue;
-    botTileViews.push(
+    const size = Number(canvas.dataset.size) || 24;
+    const color = botColorValue();
+    botPreviewViews.push(
       mountBot(canvas, {
-        size: 34,
+        size,
         shape: shape as BotShape,
-        color: prefs.botColor,
+        color,
         form: "listening",
       }),
     );
@@ -1871,7 +1859,9 @@ function styleCard(value: "classic" | "floating", label: string): string {
   const on = prefs.notchStyle === value;
   return `<button class="style-card${on ? " is-on" : ""}" type="button"
     data-style="${value}" aria-pressed="${on}" data-style-name="${label}">
-    <span class="style-preview" aria-hidden="true"><span class="style-notch"></span></span>
+    <span class="style-preview" aria-hidden="true">
+      <span class="style-notch"></span>
+    </span>
     <span class="style-name">${label}</span>
     <span class="style-check" aria-hidden="true">
       <svg viewBox="0 0 12 12"><path d="M2.5 6.4 5 8.8 9.6 3.5"/></svg>
@@ -1888,71 +1878,292 @@ function aboutHero(): string {
   </section>`;
 }
 
-/* A small release-notes sheet. It floats above the pane so the About card
-   stays put, and it can be dismissed or reopened any time from the button. */
-let whatsNewOverlay: HTMLElement | null = null;
-let whatsNewTimer = 0;
+const WHATS_NEW_ENTRY = "whats-new";
+const CONTRIBUTORS_ENTRY = "contributors";
+let whatsNewOpen = false;
+let contributorsOpen = false;
+
+type RepoContributor = {
+  login: string;
+  avatar_url: string;
+  html_url: string;
+  commits: number;
+};
+
+const CONTRIBUTORS_REPO_URL = "https://github.com/milind-soni/OpenMausBot";
+const CONTRIBUTORS_REPO_PATH = new URL(CONTRIBUTORS_REPO_URL).pathname.slice(1);
+const CONTRIBUTORS_CACHE_KEY = `piko:contributors:${CONTRIBUTORS_REPO_PATH}`;
+let contributorRequest: Promise<RepoContributor[]> | null = null;
+
+function contributorPreview(): string {
+  return `<span class="contributor-preview" data-contributor-preview aria-hidden="true"></span>`;
+}
+
+function readContributorCache(): RepoContributor[] {
+  try {
+    const raw = window.localStorage.getItem(CONTRIBUTORS_CACHE_KEY);
+    if (!raw) return [];
+    const saved = JSON.parse(raw) as { contributors?: Partial<RepoContributor>[] };
+    return (saved.contributors ?? [])
+      .filter(
+        (item): item is RepoContributor =>
+          typeof item.login === "string" &&
+          typeof item.avatar_url === "string" &&
+          typeof item.html_url === "string",
+      )
+      .map((item) => ({ ...item, commits: Number(item.commits) || 0 }))
+      .sort((a, b) => b.commits - a.commits || a.login.localeCompare(b.login));
+  } catch (error) {
+    console.warn("Could not read cached GitHub contributors:", error);
+    return [];
+  }
+}
+
+async function requestRepoContributors(): Promise<RepoContributor[]> {
+  if (isTauri) {
+    return invoke<RepoContributor[]>("fetch_repo_contributors", {
+      repoUrl: CONTRIBUTORS_REPO_URL,
+    });
+  }
+
+  const response = await fetch(
+    `/__github/${CONTRIBUTORS_REPO_PATH}/graphs/contributors-data`,
+  );
+  if (response.status === 202) {
+    throw new Error("GitHub is preparing this repository's contributor data. Try again shortly.");
+  }
+  if (!response.ok) throw new Error(`GitHub returned ${response.status}`);
+
+  const rows = (await response.json()) as {
+    author: { login: string; avatar: string };
+    total: number;
+  }[];
+  return rows.map(({ author, total }) => ({
+    login: author.login,
+    avatar_url: author.avatar,
+    html_url: `https://github.com/${author.login}`,
+    commits: Number(total) || 0,
+  }));
+}
+
+function loadRepoContributors(): Promise<RepoContributor[]> {
+  if (contributorRequest) return contributorRequest;
+  contributorRequest = requestRepoContributors()
+    .then((contributors) => {
+      contributors.sort(
+        (a, b) => b.commits - a.commits || a.login.localeCompare(b.login),
+      );
+      try {
+        window.localStorage.setItem(
+          CONTRIBUTORS_CACHE_KEY,
+          JSON.stringify({ contributors }),
+        );
+      } catch (error) {
+        console.warn("Could not cache GitHub contributors:", error);
+      }
+      return contributors;
+    })
+    .finally(() => {
+      contributorRequest = null;
+    });
+  return contributorRequest;
+}
+
+function paintContributorPreview(contributors: RepoContributor[]): void {
+  const preview = content.querySelector<HTMLElement>("[data-contributor-preview]");
+  if (!preview) return;
+  const visible = contributors.slice(0, 4);
+  preview.innerHTML = `${visible
+    .map(
+      ({ avatar_url }) =>
+        `<img class="contributor-preview-avatar" src="${escapeAttr(avatar_url)}" alt="" width="24" height="24" />`,
+    )
+    .join("")}${
+    contributors.length > visible.length
+      ? `<span class="contributor-overflow">+${contributors.length - visible.length}</span>`
+      : ""
+  }`;
+}
+
+async function syncContributorPreview(): Promise<void> {
+  const cached = readContributorCache();
+  if (cached.length) paintContributorPreview(cached);
+  try {
+    paintContributorPreview(await loadRepoContributors());
+  } catch (error) {
+    console.warn("Could not refresh contributor preview:", error);
+  }
+}
 
 function closeWhatsNew(): void {
-  if (!whatsNewOverlay) return;
-  const overlay = whatsNewOverlay;
-  whatsNewOverlay = null;
-  overlay.classList.remove("is-open");
-  overlay.classList.add("is-closing");
-  window.clearTimeout(whatsNewTimer);
-  whatsNewTimer = window.setTimeout(() => overlay.remove(), 190);
+  if (!whatsNewOpen) return;
+  setPane("about");
+  content.querySelector<HTMLElement>("[data-whats-new]")?.focus();
+}
+
+function closeContributors(): void {
+  if (!contributorsOpen) return;
+  setPane("about");
+  content.querySelector<HTMLElement>("[data-contributing]")?.focus();
 }
 
 function openWhatsNew(): void {
-  if (whatsNewOverlay) return;
-  window.clearTimeout(whatsNewTimer);
-  document.querySelectorAll(".wn-overlay.is-closing").forEach((node) => node.remove());
-  const overlay = document.createElement("div");
-  overlay.className = "wn-overlay";
-  overlay.innerHTML = `
-    <div class="wn-sheet" role="dialog" aria-modal="true" aria-labelledby="wn-title">
-      <div class="wn-head">
-        <div>
-          <h2 id="wn-title">What's New</h2>
-          <p class="wn-version">Piko 0.1.0</p>
+  if (whatsNewOpen) return;
+  setPane(WHATS_NEW_ENTRY);
+}
+
+function openContributors(): void {
+  if (contributorsOpen) return;
+  setPane(CONTRIBUTORS_ENTRY);
+}
+
+function animateCurrentPaneOut(): boolean {
+  content.querySelectorAll<HTMLElement>(".pane.is-leaving").forEach((el) => el.remove());
+  const prevPane = content.querySelector<HTMLElement>(".pane");
+  if (!prevPane) return false;
+  const prevScroll = content.scrollTop;
+  prevPane.classList.remove("is-static");
+  prevPane.classList.add("is-leaving");
+  if (prevScroll > 0) prevPane.style.transform = `translateY(${-prevScroll}px)`;
+  const drop = (): void => prevPane.remove();
+  prevPane.addEventListener("animationend", drop, { once: true });
+  window.setTimeout(drop, 220);
+  return true;
+}
+
+function renderWhatsNew(): void {
+  closeMenu();
+  unmountPaneComponents();
+  whatsNewOpen = true;
+  contributorsOpen = false;
+  title.textContent = "What's New";
+  document.title = "What's new — Piko Settings";
+  if (!animateCurrentPaneOut()) content.innerHTML = "";
+  const page = document.createElement("div");
+  page.className = "pane wn-page";
+  page.innerHTML = `
+      <p class="wn-version">Piko 0.1.0</p>
+      <section class="wn-group" aria-labelledby="wn-added">
+        <h2 class="wn-group-title" id="wn-added" tabindex="-1">Added</h2>
+        <div class="wn-items">
+          <article class="wn-item">
+            <img class="wn-preview" src="/release-notes/ask-piko.png" alt="Ask Piko chat with an assistant response" width="1280" height="720" loading="lazy" />
+            <div class="wn-copy">
+              <h4>Ask Piko</h4>
+              <p>An assistant with slash commands, screen read and saved chat history.</p>
+            </div>
+          </article>
+          <article class="wn-item">
+            <img class="wn-preview" src="/release-notes/notch-pages.png" alt="Piko's Shelf page in the notch" width="1280" height="720" loading="lazy" />
+            <div class="wn-copy">
+              <h4>More notch pages</h4>
+              <p>Music, shelf, timer, calendar, to-dos and wallet.</p>
+            </div>
+          </article>
         </div>
-        <button class="wn-close" type="button" data-wn-close aria-label="Close">${icon("close")}</button>
-      </div>
-      <div class="wn-body">
-        <section class="wn-section">
-          <h3>Added</h3>
-          <ul class="wn-list">
-            <li>Ask Piko — an assistant with slash commands, screen read and a saved chat history.</li>
-            <li>A Skills &amp; MCP hub that installs skills and servers from live registries.</li>
-            <li>Notch pages for music, shelf, timer, calendar, to-dos and wallet.</li>
-          </ul>
-        </section>
-        <section class="wn-section">
-          <h3>Improved</h3>
-          <ul class="wn-list">
-            <li>Synced lyrics from LRCLIB with follow-along highlighting.</li>
-            <li>Settings previews update as you change them, without reloading the pane.</li>
-          </ul>
-        </section>
-        <section class="wn-section">
-          <h3>Fixed</h3>
-          <ul class="wn-list">
-            <li>Loading rows no longer jump in a narrow window or reappear over cached data.</li>
-          </ul>
-        </section>
-      </div>
-      <div class="wn-foot">Thanks for using Piko.</div>
+      </section>
+      <section class="wn-group" aria-labelledby="wn-improved">
+        <h2 class="wn-group-title" id="wn-improved">Improved</h2>
+        <div class="wn-items">
+          <article class="wn-item">
+            <img class="wn-preview" src="/release-notes/synced-lyrics.png" alt="Now Playing showing a track, artist and synced lyrics" width="1280" height="720" loading="lazy" />
+            <div class="wn-copy">
+              <h4>Now Playing &amp; synced lyrics</h4>
+              <p>Track and artist metadata sit above lyrics that stay in sync with playback.</p>
+            </div>
+          </article>
+        </div>
+      </section>
+    `;
+  content.appendChild(page);
+  content.scrollTop = 0;
+  page.querySelector<HTMLElement>(".wn-group-title")?.focus();
+}
+
+async function renderContributors(): Promise<void> {
+  closeMenu();
+  unmountPaneComponents();
+  contributorsOpen = true;
+  whatsNewOpen = false;
+  title.textContent = "Contributing";
+  document.title = "Contributing — Piko Settings";
+  if (!animateCurrentPaneOut()) content.innerHTML = "";
+  const page = document.createElement("div");
+  page.className = "pane wn-page contributor-page";
+  page.innerHTML = `
+    <h2 class="wn-group-title" tabindex="-1">Contributors</h2>
+    <div class="card contributor-card">
+      <ul class="contributor-list" aria-label="Contributor profiles" aria-busy="true" data-contributor-list>
+        <li class="contributor-skeleton-list" role="status" aria-label="Loading contributor profiles">
+          ${Array.from(
+            { length: 8 },
+            () => `
+              <span class="contributor-skeleton-row" aria-hidden="true">
+                <span class="contributor-skeleton contributor-skeleton-avatar"></span>
+                <span class="contributor-skeleton contributor-skeleton-name"></span>
+              </span>`,
+          ).join("")}
+        </li>
+      </ul>
     </div>`;
-  overlay.addEventListener("click", (event) => {
-    const target = event.target as Element | null;
-    if (!target) return;
-    if (target === overlay || target.closest("[data-wn-close]")) closeWhatsNew();
-  });
-  // Scoped to the main column so the sidebar stays usable and the sheet never
-  // dims or covers the left panel.
-  (content.parentElement ?? document.body).appendChild(overlay);
-  whatsNewOverlay = overlay;
-  requestAnimationFrame(() => overlay.classList.add("is-open"));
+  content.appendChild(page);
+  content.scrollTop = 0;
+
+  const list = page.querySelector<HTMLElement>("[data-contributor-list]");
+  if (!list) return;
+
+  const renderList = (contributors: RepoContributor[]) => {
+    list.setAttribute("aria-busy", "false");
+    list.innerHTML = contributors
+      .map(
+        ({ login, avatar_url, html_url }, index) => `
+          <li>
+            <a class="contributor-row" href="${escapeAttr(html_url)}" target="_blank" rel="noopener noreferrer">
+              <span class="contributor-avatar-wrap" aria-hidden="true">
+                <img class="contributor-avatar" src="${escapeAttr(avatar_url)}" alt="" width="32" height="32" decoding="async" loading="${index < 10 ? "eager" : "lazy"}" />
+              </span>
+              <span class="contributor-name">${escapeAttr(login)}</span>
+            </a>
+          </li>`,
+      )
+      .join("");
+    page.querySelectorAll<HTMLImageElement>(".contributor-avatar").forEach((image) => {
+      const wrapper = image.parentElement;
+      if (!wrapper) return;
+      const markImageState = () => {
+        wrapper.classList.add(image.naturalWidth > 0 ? "is-loaded" : "is-failed");
+      };
+      image.addEventListener("load", markImageState, { once: true });
+      image.addEventListener("error", markImageState, { once: true });
+      if (image.complete) markImageState();
+    });
+    page.querySelector<HTMLAnchorElement>(".contributor-row")?.focus();
+  };
+
+  const cached = readContributorCache();
+  if (cached.length) renderList(cached);
+
+  try {
+    const contributors = await loadRepoContributors();
+    if (!contributors.length) {
+      list.setAttribute("aria-busy", "false");
+      list.innerHTML = `<li class="contributor-empty">No contributors found.</li>`;
+      return;
+    }
+    renderList(contributors);
+  } catch (error) {
+    console.error("Could not load GitHub contributors:", error);
+    if (!cached.length) {
+      list.setAttribute("aria-busy", "false");
+      const message =
+        typeof error === "string"
+          ? error
+          : error instanceof Error
+            ? error.message
+            : "Could not load contributors. Check the repository URL and try again.";
+      list.innerHTML = `<li class="contributor-empty">${escapeAttr(message)}</li>`;
+    }
+  }
 }
 
 /* ── shell ────────────────────────────────────────────────────────── */
@@ -2006,69 +2217,130 @@ function syncNav(): void {
 }
 
 let unmountSwitches: (() => void) | null = null;
-let marketplaceRoot: HTMLElement | null = null;
+let socialRoot: HTMLElement | null = null;
+
+function unmountPaneComponents(): void {
+  if (socialRoot) {
+    unmountSocialPane();
+    socialRoot = null;
+  }
+  unmountSwitches?.();
+  unmountSwitches = null;
+}
 
 function renderPane(animate = true): void {
   closeMenu();
-  closeWhatsNew();
-  // Unmount marketplace if leaving skills-mcp pane
-  if (marketplaceRoot) {
-    unmountMarketplace();
-    marketplaceRoot = null;
+  if ([WHATS_NEW_ENTRY, CONTRIBUTORS_ENTRY].includes(paneHistory[paneHistoryAt])) {
+    paneHistoryAt = Math.max(0, paneHistoryAt - 1);
   }
+  whatsNewOpen = false;
+  contributorsOpen = false;
+  unmountPaneComponents();
 
   const pane = PANES.find((entry) => entry.id === active) ?? PANES[0];
   title.textContent = pane.title;
   document.title = `${pane.title} — Piko Settings`;
-  unmountSwitches?.();
-  unmountSwitches = null;
 
-  const prevScroll = content.scrollTop;
-  content.querySelectorAll<HTMLElement>(".pane.is-leaving").forEach((el) => el.remove());
-  const prevPane = animate ? content.querySelector<HTMLElement>(".pane") : null;
-  if (prevPane) {
-    prevPane.classList.remove("is-static");
-    prevPane.classList.add("is-leaving");
-    if (prevScroll > 0) prevPane.style.transform = `translateY(${-prevScroll}px)`;
-    const drop = (): void => prevPane.remove();
-    prevPane.addEventListener("animationend", drop, { once: true });
-    window.setTimeout(drop, 220);
-  } else {
-    content.innerHTML = "";
-  }
+  if (!(animate && animateCurrentPaneOut())) content.innerHTML = "";
 
   const nextPane = document.createElement("div");
   nextPane.className = animate ? "pane" : "pane is-static";
   nextPane.innerHTML = pane.build().map(groupHTML).join("");
   content.appendChild(nextPane);
+  syncPrayerLocationRows();
 
   unmountSwitches = mountSwitches(content, {
-    get: (key) => Boolean(prefs[key as BoolKey]),
-    set: (key, value) => setPref(key as BoolKey, value),
+    get: (key) => {
+      const pageId = notchPageIdFromSwitch(key);
+      if (pageId) return prefs.notchPages.some((page) => page.id === pageId && page.enabled);
+      if (key === "startWithWindows") return startWithWindows;
+      return Boolean(prefs[key as BoolKey]);
+    },
+    set: (key, value) => {
+      const pageId = notchPageIdFromSwitch(key);
+      if (pageId) {
+        setPrefs({
+          notchPages: prefs.notchPages.map((page) =>
+            page.id === pageId ? { ...page, enabled: value } : page,
+          ),
+        });
+        syncNotchPageSwitchDisabled();
+        return;
+      }
+      if (key === "startWithWindows") {
+        startWithWindows = value;
+        if (isTauri) {
+          void invoke<boolean>("set_start_with_windows", { enabled: value })
+            .then((actual) => {
+              startWithWindows = actual;
+            })
+            .catch(() => {});
+        }
+        return;
+      }
+      if (key === "liquidGlass") {
+        setPrefs(value ? { notchStyle: "classic", liquidGlass: true } : { liquidGlass: false });
+        content.querySelectorAll<HTMLButtonElement>("[data-style]").forEach((card) => {
+          const selected = card.dataset.style === prefs.notchStyle;
+          card.classList.toggle("is-on", selected);
+          card.setAttribute("aria-pressed", String(selected));
+        });
+        return;
+      }
+      setPref(key as BoolKey, value);
+    },
+    disabled: (key) => {
+      const pageId = notchPageIdFromSwitch(key);
+      if (!pageId) return false;
+      return (
+        prefs.notchPages.filter((page) => page.enabled).length === 1 &&
+        prefs.notchPages.some((page) => page.id === pageId && page.enabled)
+      );
+    },
   });
   content.scrollTop = 0;
   syncCustomGlowRows();
   placeThumbs(true);
-  paintBotTiles();
+  paintBotPreviews();
   requestAnimationFrame(() => placeThumbs(true));
-  // The catalogue is stale-cached, so opening the pane is what refreshes it.
+  if (active === "about") void syncContributorPreview();
   if (active === "ai") void loadCatalog();
 
-  if (active === "clock") {
-    refreshClockPreview();
-  }
-
-  // Mount marketplace if entering skills-mcp pane
-  if (active === "skills-mcp") {
-    marketplaceRoot = content.querySelector<HTMLElement>("#mk-marketplace-root");
-    if (marketplaceRoot) {
-      mountMarketplace(marketplaceRoot);
+  // Mount the Social pane, which keeps its rows in the same store.
+  if (active === "social") {
+    socialRoot = content.querySelector<HTMLElement>("#social-pane-root");
+    if (socialRoot) {
+      mountSocialPane(socialRoot);
     }
   }
 }
 
 function setPane(id: string, record = true): void {
+  if (id === WHATS_NEW_ENTRY || id === CONTRIBUTORS_ENTRY) {
+    if (record) {
+      paneHistory.splice(paneHistoryAt + 1);
+      paneHistory.push(id);
+      paneHistoryAt = paneHistory.length - 1;
+    }
+    active = "about";
+    syncNav();
+    if (id === WHATS_NEW_ENTRY) renderWhatsNew();
+    else renderContributors();
+    syncHistoryButtons();
+    return;
+  }
   if (id === active) {
+    if (whatsNewOpen || contributorsOpen) {
+      if (
+        [WHATS_NEW_ENTRY, CONTRIBUTORS_ENTRY].includes(paneHistory[paneHistoryAt]) &&
+        paneHistoryAt > 0
+      ) {
+        paneHistoryAt -= 1;
+      }
+      renderPane();
+      syncHistoryButtons();
+      return;
+    }
     syncNav();
     return;
   }
@@ -2098,34 +2370,174 @@ function stepHistory(delta: number): void {
   setPane(paneHistory[next], false);
 }
 
-/* ── preferences ──────────────────────────────────────────────────── */
-
-function setPref(key: PrefKey, value: Prefs[PrefKey]): void {
-  // The clock writes its own geometry into the same store while it is being
-  // dragged. Re-reading first means flipping a switch here can never undo a
-  // move on the desktop.
-  const next: Prefs = { ...readPrefs(), [key]: value } as Prefs;
-  prefs = next;
-  writePrefs(prefs);
-  if (key === "desktopClock") syncDesktopClockWindow(Boolean(value));
-  if (key === "clockColor") paintClockColor(String(value));
-  if (active === "clock") refreshClockPreview();
+/* Exiting the panel forgets where you were: the next fresh showing opens on
+   General (the settings://shown listener renders it), while a restore from the
+   taskbar keeps its pane. A tray hint or settings://goto lands right after and
+   still wins. */
+function resetPaneForReopen(): void {
+  paneHistory.splice(0, paneHistory.length, "general");
+  paneHistoryAt = 0;
+  active = "general";
+  syncHistoryButtons();
 }
 
-/// The window itself is native: only Rust can build a transparent desktop
-/// window. Settings owns the switch, so it asks for the window here; the clock
-/// page owns everything inside it.
-function syncDesktopClockWindow(enabled: boolean): void {
-  if (!isTauri) return;
-  const command = enabled ? "desktop_clock_open" : "desktop_clock_close";
-  void invoke(command, enabled ? { edit: false } : undefined).catch((error) => {
-    console.error("Piko: desktop clock window failed", error);
-    if (!enabled) return;
-    // A switch that cannot build the window must not stay on: reading "on"
-    // while nothing sits on the desktop is the one state nobody can debug.
-    prefs = { ...readPrefs(), desktopClock: false };
-    writePrefs(prefs);
-    if (active === "clock") reRenderKeepingScroll();
+/* ── preferences ──────────────────────────────────────────────────── */
+
+function setPrefs(updates: Partial<Prefs>): void {
+  const next: Prefs = { ...readPrefs(), ...updates };
+  prefs = next;
+  writePrefs(prefs);
+}
+
+function setPref(key: PrefKey, value: Prefs[PrefKey]): void {
+  setPrefs({ [key]: value } as Partial<Prefs>);
+}
+
+type PrayerCityLookupResult = {
+  name: string;
+  admin1?: string;
+  country?: string;
+  latitude?: number;
+  longitude?: number;
+};
+
+let prayerCitySearchTimer = 0;
+let prayerCitySearchId = 0;
+let prayerCitySearchController: AbortController | null = null;
+
+function showPrayerCityStatus(popover: HTMLElement, message: string): void {
+  const status = popover.querySelector<HTMLElement>("[data-prayer-city-status]");
+  if (!status) return;
+  status.textContent = message;
+  status.hidden = !message;
+}
+
+function renderPrayerCityResults(
+  popover: HTMLElement,
+  cities: {
+    name: string;
+    region: string;
+    country: string;
+    latitude?: number | null;
+    longitude?: number | null;
+  }[],
+): void {
+  const results = popover.querySelector<HTMLElement>(".menu-list");
+  if (!results) return;
+  const fragment = document.createDocumentFragment();
+  for (const city of cities) {
+    const option = document.createElement("button");
+    option.type = "button";
+    option.className = "menu-item prayer-city-menu-item";
+    option.setAttribute("role", "option");
+    option.dataset.value = city.name;
+    option.dataset.country = city.country;
+    if (typeof city.latitude === "number") option.dataset.latitude = String(city.latitude);
+    if (typeof city.longitude === "number") option.dataset.longitude = String(city.longitude);
+    option.dataset.search = `${city.name} ${city.region} ${city.country}`.toLowerCase();
+    const selected =
+      prefs.prayerLocation === "city" &&
+      prefs.prayerCity === city.name &&
+      prefs.prayerCountry.toLowerCase() === city.country.toLowerCase();
+    option.classList.toggle("is-on", selected);
+    option.setAttribute("aria-selected", String(selected));
+
+    const name = document.createElement("span");
+    name.className = "menu-item-label";
+    name.textContent = city.name;
+    const region = document.createElement("span");
+    region.className = "prayer-city-menu-region";
+    region.textContent = [city.region, city.country].filter(Boolean).join(", ");
+    const check = document.createElement("span");
+    check.className = "menu-item-check";
+    check.setAttribute("aria-hidden", "true");
+    check.innerHTML = '<svg viewBox="0 0 12 12"><path d="M2.4 6.3 4.9 8.8 9.6 3.5"/></svg>';
+
+    option.append(name, region, check);
+    fragment.append(option);
+  }
+  results.replaceChildren(fragment);
+}
+
+async function searchPrayerCities(popover: HTMLElement, query: string): Promise<void> {
+  const normalized = query.trim();
+  prayerCitySearchController?.abort();
+  prayerCitySearchController = null;
+  const requestId = ++prayerCitySearchId;
+  const currentCity = [{
+    name: prefs.prayerCity,
+    region: "",
+    country: prefs.prayerCountry,
+    latitude: prefs.prayerLatitude,
+    longitude: prefs.prayerLongitude,
+  }];
+
+  if (!normalized) {
+    showPrayerCityStatus(popover, "");
+    renderPrayerCityResults(popover, currentCity);
+    return;
+  }
+  if (normalized.length < 2) {
+    const matches = currentCity.filter(({ name, country }) =>
+      `${name} ${country}`.toLowerCase().includes(normalized.toLowerCase()),
+    );
+    showPrayerCityStatus(popover, "Type at least 2 characters to search.");
+    renderPrayerCityResults(popover, matches);
+    return;
+  }
+
+  const controller = new AbortController();
+  prayerCitySearchController = controller;
+  showPrayerCityStatus(popover, "Searching cities…");
+  renderPrayerCityResults(popover, []);
+  try {
+    const url = new URL("https://geocoding-api.open-meteo.com/v1/search");
+    url.searchParams.set("name", normalized);
+    url.searchParams.set("count", "30");
+    url.searchParams.set("language", "en");
+    url.searchParams.set("format", "json");
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok) throw new Error(`City search failed (${response.status}).`);
+    const body = (await response.json()) as { results?: PrayerCityLookupResult[] };
+    if (requestId !== prayerCitySearchId) return;
+
+    const cities = (body.results ?? [])
+      .filter(
+        (city): city is PrayerCityLookupResult & { country: string } =>
+          typeof city.name === "string" &&
+          typeof city.country === "string" &&
+          Boolean(city.country.trim()) &&
+          typeof city.latitude === "number" &&
+          Number.isFinite(city.latitude) &&
+          typeof city.longitude === "number" &&
+          Number.isFinite(city.longitude),
+      )
+      .map((city) => ({
+        name: city.name,
+        region: city.admin1 ?? "",
+        country: city.country,
+        latitude: city.latitude,
+        longitude: city.longitude,
+      }));
+    showPrayerCityStatus(popover, cities.length ? "" : "No city found in any country.");
+    renderPrayerCityResults(popover, cities);
+  } catch (error) {
+    if (controller.signal.aborted || requestId !== prayerCitySearchId) return;
+    showPrayerCityStatus(
+      popover,
+      error instanceof Error && error.message.startsWith("City search failed")
+        ? error.message
+        : "Could not search cities. Check your internet connection and try again.",
+    );
+    renderPrayerCityResults(popover, []);
+  }
+}
+
+function syncPrayerLocationRows(): void {
+  const cityRow = content.querySelector<HTMLElement>(".prayer-city-row");
+  if (cityRow) cityRow.hidden = prefs.prayerLocation !== "city";
+  content.querySelectorAll<HTMLElement>(".prayer-islam-only").forEach((row) => {
+    row.hidden = prefs.prayerReligion !== "islam";
   });
 }
 
@@ -2153,6 +2565,216 @@ function reRenderKeepingScroll(): void {
 }
 
 function bindContent(): void {
+  type PageDrag = {
+    pointerId: number;
+    handle: HTMLButtonElement;
+    row: HTMLElement;
+    list: HTMLElement;
+    startY: number;
+    lastY: number;
+    startRect: DOMRect;
+    startScrollTop: number;
+    before: HTMLElement | null;
+    targetRow: HTMLElement | null;
+    active: boolean;
+    frameId: number | null;
+    lastFrameTime: number;
+  };
+  let pageDrag: PageDrag | null = null;
+
+  const updatePageDrag = (drag: PageDrag): void => {
+    const scrollDelta = content.scrollTop - drag.startScrollTop;
+    drag.row.style.translate = `0 ${drag.lastY - drag.startY + scrollDelta}px`;
+
+    const bounds = drag.list.getBoundingClientRect();
+    const y = Math.min(Math.max(drag.lastY, bounds.top), bounds.bottom);
+    const sourceTop = drag.startRect.top - scrollDelta;
+    if (y >= sourceTop && y <= sourceTop + drag.startRect.height) {
+      drag.before = drag.row;
+    } else {
+      const rows = [...drag.list.querySelectorAll<HTMLElement>(".notch-page-row")].filter(
+        (row) => row !== drag.row,
+      );
+      drag.before =
+        rows.find((row) => {
+          const rect = row.getBoundingClientRect();
+          return y <= rect.top + rect.height / 2;
+        }) ?? null;
+    }
+
+    const targetRow = drag.before && drag.before !== drag.row ? drag.before : null;
+    if (drag.targetRow !== targetRow) {
+      drag.targetRow?.classList.remove("is-drop-target");
+      targetRow?.classList.add("is-drop-target");
+      drag.targetRow = targetRow;
+    }
+  };
+
+  const autoScrollPageDrag = (time: number): void => {
+    const drag = pageDrag;
+    if (!drag?.active) return;
+
+    const bounds = content.getBoundingClientRect();
+    const edgeSize = Math.min(48, content.clientHeight / 3);
+    const edgeDistance =
+      drag.lastY < bounds.top + edgeSize
+        ? drag.lastY - (bounds.top + edgeSize)
+        : drag.lastY > bounds.bottom - edgeSize
+          ? drag.lastY - (bounds.bottom - edgeSize)
+          : 0;
+    const direction = edgeDistance < 0 ? -1 : 1;
+    const speed = edgeDistance === 0
+      ? 0
+      : direction * Math.min(1.6, Math.pow(Math.abs(edgeDistance) / edgeSize, 1.4)) * 420;
+    const elapsed = drag.lastFrameTime === 0 ? 0 : time - drag.lastFrameTime;
+    drag.lastFrameTime = time;
+
+    if (speed !== 0 && elapsed > 0) {
+      const previousScrollTop = content.scrollTop;
+      content.scrollTop = Math.max(
+        0,
+        Math.min(
+          content.scrollHeight - content.clientHeight,
+          previousScrollTop + (speed * elapsed) / 1000,
+        ),
+      );
+      if (content.scrollTop !== previousScrollTop) updatePageDrag(drag);
+    }
+
+    drag.frameId = requestAnimationFrame(autoScrollPageDrag);
+  };
+
+  const finishPageDrag = (commit: boolean): void => {
+    const drag = pageDrag;
+    if (!drag) return;
+    const noMove =
+      drag.before === drag.row ||
+      drag.before === drag.row.nextElementSibling ||
+      (!drag.before && drag.row === drag.list.lastElementChild);
+    const previousRects =
+      commit && drag.active && !noMove
+        ? new Map(
+            [...drag.list.querySelectorAll<HTMLElement>(".notch-page-row")].map(
+              (row) => [row, row.getBoundingClientRect()] as const,
+            ),
+          )
+        : null;
+    const scrollTop = content.scrollTop;
+    pageDrag = null;
+    if (drag.frameId !== null) cancelAnimationFrame(drag.frameId);
+    drag.row.classList.remove("is-dragging");
+    drag.row.style.translate = "";
+    drag.targetRow?.classList.remove("is-drop-target");
+    if (drag.handle.hasPointerCapture(drag.pointerId)) {
+      drag.handle.releasePointerCapture(drag.pointerId);
+    }
+
+    if (!commit || !drag.active) return;
+    if (noMove) return;
+
+    const moveBeforeList = drag.list as HTMLElement & {
+      moveBefore?: (node: Node, child: Node | null) => void;
+    };
+    if (moveBeforeList.moveBefore) {
+      moveBeforeList.moveBefore(drag.row, drag.before);
+    } else if (drag.before) {
+      drag.list.insertBefore(drag.row, drag.before);
+    } else {
+      drag.list.append(drag.row);
+    }
+    drag.handle.focus({ preventScroll: true });
+    content.scrollTop = scrollTop;
+
+    const rows = [...drag.list.querySelectorAll<HTMLElement>(".notch-page-row")];
+    if (
+      previousRects &&
+      !prefs.reduceMotion &&
+      !window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      rows.forEach((row) => {
+        const previous = previousRects.get(row);
+        if (!previous) return;
+        const next = row.getBoundingClientRect();
+        const x = previous.left - next.left;
+        const y = previous.top - next.top;
+        if (Math.abs(x) < 1 && Math.abs(y) < 1) return;
+        row.animate(
+          [{ translate: `${x}px ${y}px` }, { translate: "0px 0px" }],
+          { duration: 220, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+        );
+      });
+    }
+    rows.forEach((row, index) => {
+      row.querySelectorAll<HTMLButtonElement>("[data-notch-page-move]").forEach((button) => {
+        button.disabled =
+          button.dataset.notchPageMove === "up" ? index === 0 : index === rows.length - 1;
+      });
+    });
+    const orderedIds = rows.map((row) => row.dataset.notchPageId);
+    const notchPages = orderedIds
+      .map((id) => prefs.notchPages.find((page) => page.id === id))
+      .filter((page) => page !== undefined);
+    setPrefs({ notchPages });
+    const position = rows.indexOf(drag.row) + 1;
+    const label = drag.row.querySelector(".notch-page-name")?.textContent?.trim() || "Page";
+    const status = drag.list.querySelector<HTMLElement>("[data-notch-page-status]");
+    if (status) status.textContent = `${label} moved to position ${position} of ${rows.length}.`;
+  };
+
+  content.addEventListener("pointerdown", (event) => {
+    const target = event.target as Element | null;
+    const handle = target?.closest<HTMLButtonElement>("[data-notch-page-drag]");
+    const row = handle?.closest<HTMLElement>(".notch-page-row");
+    const list = row?.closest<HTMLElement>("[data-notch-page-list]");
+    if (!handle || !row || !list || !event.isPrimary || event.button !== 0) return;
+    pageDrag = {
+      pointerId: event.pointerId,
+      handle,
+      row,
+      list,
+      startY: event.clientY,
+      lastY: event.clientY,
+      startRect: row.getBoundingClientRect(),
+      startScrollTop: content.scrollTop,
+      before: row,
+      targetRow: null,
+      active: false,
+      frameId: null,
+      lastFrameTime: 0,
+    };
+    handle.setPointerCapture(event.pointerId);
+  });
+
+  content.addEventListener("pointermove", (event) => {
+    const drag = pageDrag;
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    if (!drag.active && Math.abs(event.clientY - drag.startY) < 4) return;
+    event.preventDefault();
+    drag.lastY = event.clientY;
+    drag.active = true;
+    drag.row.classList.add("is-dragging");
+    updatePageDrag(drag);
+    if (drag.frameId === null) {
+      drag.frameId = requestAnimationFrame(autoScrollPageDrag);
+    }
+  });
+
+  content.addEventListener("pointerup", (event) => {
+    if (pageDrag?.pointerId === event.pointerId) finishPageDrag(true);
+  });
+  content.addEventListener("pointercancel", (event) => {
+    if (pageDrag?.pointerId === event.pointerId) finishPageDrag(false);
+  });
+  content.addEventListener("lostpointercapture", (event) => {
+    if (pageDrag?.pointerId === event.pointerId) finishPageDrag(false);
+  });
+  content.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && pageDrag?.active) {
+      event.preventDefault();
+      finishPageDrag(false);
+    }
+  });
+
   document.addEventListener("keydown", onRecordKeydown, true);
   win.addEventListener("click", (event) => {
     const item = (event.target as Element | null)?.closest<HTMLElement>("[data-chip-mod]");
@@ -2161,7 +2783,14 @@ function bindContent(): void {
     applyChipChoice(choice ?? null);
   });
   // A fixed-position menu would drift away from its chip.
-  content.addEventListener("scroll", closeChipMenu, { passive: true });
+  content.addEventListener(
+    "scroll",
+    () => {
+      closeChipMenu();
+      if (pageDrag?.active) updatePageDrag(pageDrag);
+    },
+    { passive: true },
+  );
   window.addEventListener("resize", closeChipMenu);
   // Losing focus mid-recording would otherwise leave the row stuck on
   // "Press keys…" with nothing listening.
@@ -2197,6 +2826,59 @@ function bindContent(): void {
     // A click anywhere else ends a recording that was never finished.
     stopRecording(true);
 
+    const scaleAction = target.closest<HTMLButtonElement>("[data-notch-scale-action]");
+    if (scaleAction) {
+      const action = scaleAction.dataset.notchScaleAction;
+      const next = action === "auto"
+        ? 85
+        : prefs.notchScale + (action === "increase" ? 1 : -1);
+      const value = Math.round(Math.max(50, Math.min(150, next)));
+      const output = content.querySelector<HTMLOutputElement>("[data-notch-scale-value]");
+      if (output) output.value = `${value}%`;
+      content
+        .querySelector<HTMLButtonElement>('[data-notch-scale-action="decrease"]')
+        ?.toggleAttribute("disabled", value <= 50);
+      content
+        .querySelector<HTMLButtonElement>('[data-notch-scale-action="increase"]')
+        ?.toggleAttribute("disabled", value >= 150);
+      scaleAction
+        .closest<HTMLElement>(".notch-scale-control")
+        ?.querySelector<HTMLButtonElement>('[data-notch-scale-action="auto"]')
+        ?.setAttribute("aria-pressed", String(action === "auto"));
+      setPrefs({ notchScale: value, notchScaleAuto: action === "auto" });
+      if (isTauri) {
+        void invoke("sync_tray_notch_size", { scale: value, auto: action === "auto" }).catch(() => {});
+      }
+      return;
+    }
+
+    const resetPages = target.closest<HTMLButtonElement>("[data-reset-notch-pages]");
+    if (resetPages) {
+      const pagesById = new Map(prefs.notchPages.map((page) => [page.id, page] as const));
+      const notchPages = NOTCH_PAGES.flatMap(({ id }) => {
+        const page = pagesById.get(id);
+        return page ? [page] : [];
+      });
+      if (notchPages.every((page, index) => page.id === prefs.notchPages[index]?.id)) return;
+      setPrefs({ notchPages });
+      reRenderKeepingScroll();
+      return;
+    }
+
+    const pageMove = target.closest<HTMLButtonElement>("[data-notch-page-move]");
+    if (pageMove) {
+      const pageId = pageMove.dataset.notchPageId;
+      const index = prefs.notchPages.findIndex((page) => page.id === pageId);
+      const direction = pageMove.dataset.notchPageMove === "up" ? -1 : 1;
+      const nextIndex = index + direction;
+      if (index < 0 || nextIndex < 0 || nextIndex >= prefs.notchPages.length) return;
+      const notchPages = [...prefs.notchPages];
+      [notchPages[index], notchPages[nextIndex]] = [notchPages[nextIndex], notchPages[index]];
+      setPrefs({ notchPages });
+      reRenderKeepingScroll();
+      return;
+    }
+
     const testButton = target.closest<HTMLElement>("[data-ai-test]");
     if (testButton) {
       void testAiModel(testButton);
@@ -2227,14 +2909,12 @@ function bindContent(): void {
       const cast = value === "true" ? true : value === "false" ? false : value;
       setPref(key, cast as Prefs[PrefKey]);
       placeThumb(seg);
+      if (key === "prayerLocation") {
+        syncPrayerLocationRows();
+        if (value !== "city" && activeMenu?.key === "prayerCity") closeMenu();
+      }
       if (key === "aiGlow") {
         syncCustomGlowRows();
-        return;
-      }
-      if (key === "clockAlign") {
-        prefs = { ...prefs, clockOffsetX: 0, clockOffsetY: 0 };
-        writePrefs(prefs);
-        refreshClockPreview();
         return;
       }
       // This seg owns rows that only exist for one value: the week starts on
@@ -2242,109 +2922,6 @@ function bindContent(): void {
       if (key === "weekStart") {
         reRenderKeepingScroll();
         return;
-      }
-      return;
-    }
-
-    const clockFontTile = target.closest<HTMLElement>("[data-clock-font]");
-    if (clockFontTile) {
-      const id = clockFontTile.dataset.clockFont as ClockFontId;
-      const stretchVisibilityChanged =
-        clockFontSupportsStretch(prefs.clockFont, prefs.clockNumerals) !==
-        clockFontSupportsStretch(id, prefs.clockNumerals);
-      setPref("clockFont", id);
-      if (stretchVisibilityChanged) {
-        reRenderKeepingScroll();
-        return;
-      }
-      content.querySelectorAll<HTMLElement>("[data-clock-font]").forEach((tile) => {
-        const on = tile.dataset.clockFont === id;
-        tile.classList.toggle("is-on", on);
-        tile.setAttribute("aria-pressed", String(on));
-      });
-      refreshClockPreview();
-      return;
-    }
-
-    const clockNumeralTile = target.closest<HTMLElement>("[data-clock-numerals]");
-    if (clockNumeralTile) {
-      const id = clockNumeralTile.dataset.clockNumerals as ClockNumeralId;
-      const stretchVisibilityChanged =
-        clockFontSupportsStretch(prefs.clockFont, prefs.clockNumerals) !==
-        clockFontSupportsStretch(prefs.clockFont, id);
-      setPref("clockNumerals", id);
-      if (stretchVisibilityChanged) {
-        reRenderKeepingScroll();
-        return;
-      }
-      content.querySelectorAll<HTMLElement>("[data-clock-numerals]").forEach((tile) => {
-        const on = tile.dataset.clockNumerals === id;
-        tile.classList.toggle("is-on", on);
-        tile.setAttribute("aria-pressed", String(on));
-      });
-      refreshClockPreview();
-      return;
-    }
-
-    const clockClear = target.closest<HTMLElement>("[data-clock-clear]");
-    if (clockClear) {
-      setPref("clockColorOpacity", 0);
-      paintClockColor(prefs.clockColor);
-      refreshClockPreview();
-      return;
-    }
-
-    const clockSwatch = target.closest<HTMLElement>("[data-clock-swatch]");
-    if (clockSwatch?.dataset.clockSwatch) {
-      const hex = clockSwatch.dataset.clockSwatch;
-      setPref("clockColor", hex);
-      if (clampClockOpacity(prefs.clockColorOpacity) === 0) {
-        setPref("clockColorOpacity", 38);
-      }
-      paintClockColor(hex);
-      refreshClockPreview();
-      return;
-    }
-
-    const clockTop = target.closest<HTMLElement>("[data-clock-top]");
-    if (clockTop) {
-      prefs = {
-        ...readPrefs(),
-        clockAlign: "top-center",
-        clockOffsetX: 0,
-        clockOffsetY: 0,
-      };
-      writePrefs(prefs);
-      reRenderKeepingScroll();
-      return;
-    }
-
-    const clockCenter = target.closest<HTMLElement>("[data-clock-center]");
-    if (clockCenter) {
-      prefs = {
-        ...readPrefs(),
-        clockAlign: "center",
-        clockOffsetX: 0,
-        clockOffsetY: 0,
-      };
-      writePrefs(prefs);
-      reRenderKeepingScroll();
-      return;
-    }
-
-    const clockEdit = target.closest<HTMLElement>("[data-clock-edit]");
-    if (clockEdit) {
-      if (!prefs.desktopClock) setPref("desktopClock", true);
-      if (prefs.clockLocked) {
-        setPref("clockLocked", false);
-        const scrollTop = content.scrollTop;
-        renderPane(false);
-        content.scrollTop = scrollTop;
-      }
-      if (isTauri) {
-        void invoke("desktop_clock_edit").catch((error) => {
-          console.error("Piko: desktop clock edit failed", error);
-        });
       }
       return;
     }
@@ -2362,42 +2939,20 @@ function bindContent(): void {
       return;
     }
 
-    const botShape = target.closest<HTMLElement>("[data-bot-shape]");
-    if (botShape) {
-      const value = botShape.dataset.botShape as Prefs["botShape"];
-      setPref("botShape", value);
-      content.querySelectorAll<HTMLElement>("[data-bot-shape]").forEach((tile) => {
-        const on = tile.dataset.botShape === value;
-        tile.classList.toggle("is-on", on);
-        tile.setAttribute("aria-pressed", String(on));
-      });
-      return;
-    }
-
-    const botColor = target.closest<HTMLElement>("[data-bot-color]");
-    if (botColor) {
-      const value = botColor.dataset.botColor as Prefs["botColor"];
-      if (value === prefs.botColor) return;
-      setPref("botColor", value);
-      content.querySelectorAll<HTMLElement>("[data-bot-color]").forEach((dot) => {
-        const on = dot.dataset.botColor === value;
-        dot.classList.toggle("is-on", on);
-        dot.setAttribute("aria-pressed", String(on));
-      });
-      // The shape tiles wear the colour too, so every preview moves together.
-      paintBotTiles();
-      return;
-    }
-
     const style = target.closest<HTMLElement>("[data-style]");
     if (style) {
-      const value = style.dataset.style as "classic" | "floating";
-      setPref("notchStyle", value);
-      content.querySelectorAll<HTMLElement>("[data-style]").forEach((card) => {
-        const on = card.dataset.style === value;
-        card.classList.toggle("is-on", on);
-        card.setAttribute("aria-pressed", String(on));
-      });
+      const value = style.dataset.style;
+      if (value !== "classic" && value !== "floating") return;
+      const notchStyle: Prefs["notchStyle"] = value;
+      const liquidGlass = value === "floating" ? false : prefs.liquidGlass;
+      setPrefs({ notchStyle, liquidGlass });
+      reRenderKeepingScroll();
+      return;
+    }
+
+    const contributing = target.closest<HTMLElement>("[data-contributing]");
+    if (contributing) {
+      openContributors();
       return;
     }
 
@@ -2406,70 +2961,18 @@ function bindContent(): void {
       openWhatsNew();
       return;
     }
+
   });
 
   content.addEventListener("change", (event) => {
     const targetEl = event.target as Element | null;
     if (!targetEl) return;
 
-    const skillToggle = targetEl.closest<HTMLInputElement>("[data-skill-toggle]");
-    if (skillToggle) {
-      const id = skillToggle.dataset.skillToggle;
-      const checked = skillToggle.checked;
-      const next = (prefs.skills || []).map((s) => (s.id === id ? { ...s, enabled: checked } : s));
-      setPref("skills", next);
+    if (targetEl.closest('[data-color="botColor"]')) {
+      paintBotPreviews();
       return;
     }
 
-    const mcpToggle = targetEl.closest<HTMLInputElement>("[data-mcp-toggle]");
-    if (mcpToggle) {
-      const id = mcpToggle.dataset.mcpToggle;
-      const checked = mcpToggle.checked;
-      const next = (prefs.mcpServers || []).map((m) => (m.id === id ? { ...m, enabled: checked } : m));
-      setPref("mcpServers", next);
-      return;
-    }
-
-    const fileInput = event.target as HTMLInputElement | null;
-    if (fileInput && fileInput.id === "settings-sk-file-input") {
-      const file = fileInput.files?.[0];
-      if (file) {
-        void file.text().then((text) => {
-          let name = file.name.replace(/\.[^/.]+$/, "");
-          let desc = "User-uploaded skill";
-          let body = text;
-          let author = "User";
-          let category = "Custom";
-          try {
-            if (file.name.endsWith(".json")) {
-              const parsed = JSON.parse(text) as Record<string, unknown>;
-              if (parsed.name) name = String(parsed.name);
-              if (parsed.description) desc = String(parsed.description);
-              if (parsed.content || parsed.prompt || parsed.instructions) {
-                body = String(parsed.content || parsed.prompt || parsed.instructions);
-              }
-              if (parsed.author) author = String(parsed.author);
-              if (parsed.category) category = String(parsed.category);
-            }
-          } catch {
-            // Keep default body
-          }
-          const newSkill: SkillItem = {
-            id: `user-skill-${Date.now()}`,
-            name,
-            description: desc,
-            content: body,
-            enabled: true,
-            author,
-            category,
-            isBuiltin: false,
-          };
-          setPref("skills", [...(prefs.skills || []), newSkill]);
-          reRenderKeepingScroll();
-        });
-      }
-      return;
-    }
     const select = (event.target as Element | null)?.closest<HTMLSelectElement>("[data-pick]");
     const key = select?.dataset.pick as PrefKey | undefined;
     if (!select || !key) return;
@@ -2477,30 +2980,6 @@ function bindContent(): void {
   });
 
   content.addEventListener("input", (event) => {
-    const range = (event.target as Element | null)?.closest<HTMLInputElement>("[data-range]");
-    if (range) {
-      const key = range.dataset.range as NumKey | undefined;
-      if (!key) return;
-      const value = Number(range.value);
-      setPref(key, value);
-      const out = content.querySelector<HTMLElement>(`[data-range-value="${key}"]`);
-      if (out) out.textContent = rangeValueText(key, value, range.dataset.suffix);
-      if (key === "clockColorOpacity") paintClockColor(prefs.clockColor);
-      return;
-    }
-
-    const clockPicker = (event.target as Element | null)?.closest<HTMLInputElement>(
-      "[data-clock-color-picker]",
-    );
-    if (clockPicker) {
-      setPref("clockColor", clockPicker.value);
-      if (clampClockOpacity(prefs.clockColorOpacity) === 0) {
-        setPref("clockColorOpacity", 38);
-      }
-      paintClockColor(clockPicker.value);
-      return;
-    }
-
     const picker = (event.target as Element | null)?.closest<HTMLInputElement>("[data-color]");
     const pickKey = picker?.dataset.color as PrefKey | undefined;
     if (picker && pickKey) {
@@ -2560,6 +3039,12 @@ async function hideWindow(): Promise<void> {
     } catch {
       // ignore
     } finally {
+      // Rest behind the loading frame when preloader is on, and always reset
+      // the active pane back to General on exit so reopening starts fresh.
+      clearPreloaderSchedule();
+      resetPaneForReopen();
+      syncNav();
+      renderPane(false);
       win.classList.remove("is-closing");
       isClosing = false;
     }
@@ -2584,10 +3069,9 @@ function bindWindow(): void {
         closeChipMenu();
         return;
       }
-      // The notes sheet owns Esc while it is open; the window closes only
-      // after the sheet is gone.
-      if (whatsNewOverlay) {
-        closeWhatsNew();
+      if (whatsNewOpen || contributorsOpen) {
+        if (contributorsOpen) closeContributors();
+        else closeWhatsNew();
         return;
       }
       void hideWindow();
@@ -2596,42 +3080,52 @@ function bindWindow(): void {
 
   window.addEventListener("resize", () => placeThumbs(true));
 
-  // The clock writes its geometry into the same store. Following the storage
-  // event keeps the preview's alignment line honest while both windows are
-  // open; the controls themselves are only rebuilt on a pane switch.
   window.addEventListener("storage", (event) => {
     if (event.key && event.key !== PREFS_KEY) return;
-    const prevLocked = prefs.clockLocked;
     prefs = readPrefs();
-    if (active === "clock") {
-      if (prevLocked !== prefs.clockLocked) {
-        const scrollTop = content.scrollTop;
-        renderPane(false);
-        content.scrollTop = scrollTop;
-        return;
-      }
-      const stretchInput = content.querySelector<HTMLInputElement>('[data-range="clockStretch"]');
-      const stretchVal = content.querySelector<HTMLElement>('[data-range-value="clockStretch"]');
-      const clampedStretch = clampClockStretch(prefs.clockStretch);
-      if (stretchInput) stretchInput.value = String(clampedStretch);
-      if (stretchVal) stretchVal.textContent = `${clampedStretch}%`;
-
-      const scaleInput = content.querySelector<HTMLInputElement>('[data-range="clockFontScale"]');
-      const scaleVal = content.querySelector<HTMLElement>('[data-range-value="clockFontScale"]');
-      const clampedScale = clampClockScale(prefs.clockFontScale);
-      if (scaleInput) scaleInput.value = String(clampedScale);
-      if (scaleVal) scaleVal.textContent = `${clampedScale}%`;
-      paintClockColor(prefs.clockColor);
-      refreshClockPreview();
-    }
+    if (active === "social") syncSocialPane();
   });
 
   if (isTauri) {
-    void listen("settings://shown", () => {
+    // Alt+F4 is swallowed by Rust's CloseRequested, which tells us here so the
+    // panel also goes away behind the loading frame and resets to General.
+    void listen("settings://hiding", () => {
+      clearPreloaderSchedule();
+      resetPaneForReopen();
+      syncNav();
+      renderPane(false);
+    });
+    void listen<boolean>("piko://autostart", (event) => {
+      startWithWindows = Boolean(event.payload);
+      if (active === "general") renderPane(false);
+    });
+    void listen<{ scale: number; auto: boolean }>("piko://notch-size", (event) => {
+      const { scale, auto } = event.payload;
+      setPrefs({ notchScale: scale, notchScaleAuto: auto });
+      if (active === "notch") renderPane(false);
+    });
+    // The payload reports whether the window was only minimised: a restore
+    // from the taskbar keeps the panel as it was, every other showing (closed
+    // or Alt+F4'd, then opened again) starts over — the pane back on General
+    // and the preloader replayed (if enabled).
+    void listen<boolean>("settings://shown", (event) => {
+      const freshShow = event.payload !== true;
       prefs = readPrefs();
+      if (freshShow) resetPaneForReopen();
+      if (isTauri) {
+        void invoke<boolean>("get_start_with_windows")
+          .then((enabled) => {
+            if (startWithWindows !== enabled) {
+              startWithWindows = enabled;
+              if (active === "general") renderPane(false);
+            }
+          })
+          .catch(() => {});
+      }
       syncNav();
       renderPane();
       consumePaneHint();
+      if (freshShow) startSettingsPreloader(true);
       requestAnimationFrame(() => {
         win.classList.add("is-visible");
         placeThumbs();
@@ -2646,9 +3140,6 @@ function bindWindow(): void {
 
 /* ── boot ─────────────────────────────────────────────────────────── */
 
-/* The clock's gear button parks a pane id here before asking the window to
-   show. A webview that is still loading can miss an event, but localStorage
-   survives that race. */
 function consumePaneHint(): void {
   try {
     const wanted = window.localStorage.getItem("piko:settings-goto");
@@ -2660,26 +3151,109 @@ function consumePaneHint(): void {
   }
 }
 
+/* ── loading overlay ──────────────────────────────────────────────── */
+
+const settingsPreloader = document.getElementById("settings-preloader") as HTMLDivElement | null;
+const preloaderFrame = settingsPreloader?.querySelector("iframe") as HTMLIFrameElement | null;
+let preloaderTimers: number[] = [];
+let pendingLoadFrame: HTMLIFrameElement | null = null;
+let pendingLoadHandler: (() => void) | null = null;
+/* Bumped whenever a run is cleared: a dismissal scheduled by an older run must
+   never hide the overlay after the window has been put away behind it. */
+let preloaderRun = 0;
+
+/* Drop the scheduled dismissal and lift `is-done`, leaving the overlay up.
+   Every entry point clears first so a second showing never races the first
+   one's fade-out. */
+function clearPreloaderSchedule(): void {
+  preloaderRun += 1;
+  preloaderTimers.forEach((id) => window.clearTimeout(id));
+  preloaderTimers = [];
+  if (pendingLoadFrame && pendingLoadHandler) {
+    pendingLoadFrame.removeEventListener("load", pendingLoadHandler);
+  }
+  pendingLoadFrame = null;
+  pendingLoadHandler = null;
+  if (!prefs.settingsPreloader) {
+    if (settingsPreloader) {
+      settingsPreloader.hidden = true;
+      settingsPreloader.classList.add("is-done");
+    }
+    return;
+  }
+  if (settingsPreloader) {
+    settingsPreloader.hidden = false;
+    settingsPreloader.classList.remove("is-done");
+  }
+}
+
+/* (Re)start the overlay: clear whatever a previous showing left behind,
+   optionally restart the iframe's morph, then dismiss it on the usual
+   schedule. */
+function startSettingsPreloader(replay: boolean): void {
+  if (!settingsPreloader || !preloaderFrame) return;
+  clearPreloaderSchedule();
+  if (!prefs.settingsPreloader) return;
+
+  if (replay) {
+    // Reload instead of calling Preloader.replay(): a replay while the first
+    // run is still busy is a silent no-op and would leave the overlay flat
+    // for seconds. A reload always restarts the morph from the top.
+    try {
+      preloaderFrame.contentWindow?.location.reload();
+    } catch {
+      /* the frame may still be settling; its own load plays anyway */
+    }
+  }
+
+  const finish = (): void => {
+    pendingLoadFrame = null;
+    pendingLoadHandler = null;
+    const run = preloaderRun;
+    let settled: unknown;
+    try {
+      settled = (preloaderFrame?.contentWindow as { Preloader?: { done?: () => unknown } } | null)?.Preloader?.done?.();
+    } catch {
+      /* cross-origin or not ready */
+    }
+    const hide = (): void => {
+      if (run !== preloaderRun) return; // the window was closed or re-shown since
+      settingsPreloader?.classList.add("is-done");
+    };
+    if (settled && typeof (settled as Promise<unknown>).then === "function") {
+      // Fade the gray overlay together with the logo leaving rather than
+      // waiting for the logo to finish first.
+      preloaderTimers.push(window.setTimeout(hide, 760));
+      void (settled as Promise<unknown>).then(hide, hide);
+    } else {
+      hide();
+    }
+  };
+
+  const dismiss = (): void => {
+    if (preloaderFrame.contentDocument?.readyState !== "complete") {
+      pendingLoadFrame = preloaderFrame;
+      pendingLoadHandler = finish;
+      preloaderFrame.addEventListener("load", finish, { once: true });
+    } else {
+      finish();
+    }
+    // Safety net only: the promise above normally hides the overlay first.
+    preloaderTimers.push(window.setTimeout(() => settingsPreloader?.classList.add("is-done"), 7000));
+  };
+
+  preloaderTimers.push(window.setTimeout(dismiss, 1400));
+}
+
 function boot(): void {
-  renderNav();
+  try {
+    renderNav();
+  } catch (e) { console.error("renderNav error", e); }
   syncNav();
+  renderPane();
   renderPane();
   syncHistoryButtons();
   consumePaneHint();
-  // The preview's hands move while the pane is open; one cheap repaint a
-  // second is enough for a clock face.
-  window.setInterval(() => {
-    if (active === "clock") refreshClockPreview();
-  }, 1000);
-  if (document.fonts) {
-    const refreshFonts = (): void => {
-      clearClockMetricsCache();
-      if (active === "clock") refreshClockPreview();
-    };
-    void document.fonts.load('400 64px "Clock Tall"').catch(() => {});
-    void document.fonts.ready.then(refreshFonts);
-    document.fonts.addEventListener("loadingdone", refreshFonts);
-  }
   historyBack.addEventListener("click", () => stepHistory(-1));
   historyForward.addEventListener("click", () => stepHistory(1));
 
@@ -2697,13 +3271,47 @@ function boot(): void {
     syncNav();
   });
   nav.addEventListener("scroll", syncNav, { passive: true });
-  requestAnimationFrame(() => {
+
+  // The browser preview has no showing event to drive it, so it runs the
+  // sequence here. In Tauri the overlay is already up from the markup and the
+  // first settings://shown restarts it — dismissing it now would only park the
+  // panel behind a window that is still hidden.
+  if (!isTauri) startSettingsPreloader(false);
+  else if (!prefs.settingsPreloader && settingsPreloader) {
+    settingsPreloader.hidden = true;
+    settingsPreloader.classList.add("is-done");
+  }
+  if (isTauri) {
+    void invoke<boolean>("get_start_with_windows")
+      .then((enabled) => {
+        startWithWindows = enabled;
+        if (active === "general") renderPane(false);
+      })
+      .catch(() => {});
+  }
+  window.setTimeout(() => {
     win.classList.add("is-visible");
     placeThumbs();
     syncNav();
-  });
+  }, 16);
   bindContent();
   bindWindow();
+
+  const stripTitles = (root: ParentNode): void => {
+    if (root instanceof HTMLElement && root.hasAttribute("title")) root.removeAttribute("title");
+    root.querySelectorAll<HTMLElement>("[title]").forEach((el) => el.removeAttribute("title"));
+  };
+  stripTitles(win);
+  new MutationObserver((mutations) => {
+    for (const m of mutations) {
+      if (m.type === "attributes" && m.target instanceof HTMLElement) stripTitles(m.target);
+      else if (m.type === "childList") {
+        m.addedNodes.forEach((n) => {
+          if (n instanceof HTMLElement) stripTitles(n);
+        });
+      }
+    }
+  }).observe(win, { childList: true, subtree: true, attributes: true, attributeFilter: ["title"] });
 
   nav.addEventListener("click", (event) => {
     const row = (event.target as Element | null)?.closest<HTMLElement>(".nav-row");

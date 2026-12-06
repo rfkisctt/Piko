@@ -4,19 +4,22 @@ mod media;
 mod tools;
 mod panels;
 mod glass;
+mod sys_monitor;
 
-// One flat namespace at the crate root, so the command layer below keeps
-// reading `media::…`, `agents::…`, `shelf::…` while the files sit in folders.
-pub(crate) use agent::{agent_desktop, agents, screen_agent};
+pub(crate) use agent::{agent_desktop, agents};
 pub(crate) use hardware::{audio, battery, brightness, device, notifications, system_diag};
 pub(crate) use media::{lyrics, spectrum};
 pub(crate) use tools::{integrations, web_tools};
 pub(crate) use panels::{ocr, shelf};
 
+#[doc(hidden)]
+pub mod approval_probe {
+    pub use crate::agent::agents::{answer, approvals, decide};
+}
+
 use base64::Engine as _;
 use battery::{BatteryHandle, BatteryInfo};
 use device::DeviceHandle;
-use integrations::InstallResult;
 use media::MediaHandle;
 use serde::{Deserialize, Serialize};
 use shelf::{ClipItem, ClipStore, ShelfItem, ShelfStore};
@@ -66,20 +69,14 @@ use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 
-// Preview image for a file dragged back out of the shelf.
 const DRAG_PREVIEW: &[u8] = include_bytes!("../icons/32x32.png");
 
-// All prompt text lives in ../system_prompts, so changing a prompt never
-// means editing Rust. One file, one prompt, no numbered profiles.
 const SYSTEM_PROMPT: &str = include_str!("../../system_prompts/models/piko.md");
 const ENV_CONTEXT: &str = include_str!("../../system_prompts/context/env.md");
 const LANGUAGE_KNOWN: &str = include_str!("../../system_prompts/context/language-known.md");
 const LANGUAGE_UNKNOWN: &str = include_str!("../../system_prompts/context/language-unknown.md");
 const MODEL_IDENTITY: &str = include_str!("../../system_prompts/context/model-identity.md");
 
-// The notch sends the previous turns as `User: … / Piko: …` lines and the
-// settings window sends a bare prompt, so the language is read from the last
-// thing the user actually wrote.
 fn current_message(prompt: &str) -> &str {
     match prompt.rfind("User: ") {
         Some(at) => &prompt[at + "User: ".len()..],
@@ -87,9 +84,6 @@ fn current_message(prompt: &str) -> &str {
     }
 }
 
-// Common words in each language, used to count which one dominates a mixed
-// message. "why u using this, kenapa gitu dah gajelas banget" is mostly
-// Indonesian even though it starts in English, so the answer is Indonesian.
 const ID_MARKERS: &[&str] = &[
     "yang", "dan", "di", "ke", "dari", "ini", "itu", "dengan", "untuk", "tidak",
     "nggak", "gak", "kenapa", "gitu", "gini", "dah", "udah", "sudah", "banget",
@@ -97,9 +91,6 @@ const ID_MARKERS: &[&str] = &[
     "harus", "saya", "aku", "kamu", "anda", "dia", "kita", "mereka", "jangan",
     "mau", "lagi", "saja", "bikin", "kasih", "tolong", "ngapain", "gapapa",
     "gajelas", "bener", "wkwk", "iya", "enggak", "sini", "sana", "sekarang",
-    // Short chat messages are mostly pronouns and question words. Without
-    // these, "nama gw siapa" had no marker at all and whatlang guessed it was
-    // Icelandic, so the whole answer came back in Icelandic.
     "gw", "gue", "gua", "lu", "lo", "siapa", "nama", "dong", "deh", "kalo",
     "aja", "yg", "gimana", "mana", "kapan", "terus", "biar", "tahu", "tau",
     "maksud", "perlu", "ada", "juga", "sama", "orang", "emang", "memang",
@@ -113,9 +104,6 @@ const EN_MARKERS: &[&str] = &[
     "just", "like", "really", "thanks", "u", "ur", "dont", "doesnt", "isnt",
 ];
 
-/// The reply follows the language used most in the user's own message, not the
-/// first few words and not a saved setting. Word markers decide mixed Latin
-/// text; whatlang handles anything with no common markers or an exact tie.
 fn detect_reply_language(text: &str) -> Option<&'static str> {
     let lower = text.to_lowercase();
     let words: Vec<&str> = lower
@@ -129,10 +117,6 @@ fn detect_reply_language(text: &str) -> Option<&'static str> {
         return Some(if id > en { "Indonesian" } else { "English" });
     }
 
-    // A handful of words carries too little signal for a statistical guess:
-    // whatlang once read the three-word "nama gw siapa" as Icelandic with
-    // enough confidence to pass as reliable. Below this size the reply is
-    // better left to the "unclear" rule, which follows the user's own words.
     if words.len() < 4 {
         return None;
     }
@@ -143,15 +127,7 @@ fn detect_reply_language(text: &str) -> Option<&'static str> {
     Some(info.lang().name())
 }
 
-/// The notch appends context blocks after the typed text — live diagnostics,
-/// the active skills, attachments. Those are not the user's words, so the
-/// language has to be read from the message alone: a skill written in another
-/// language used to outvote an English question and drag the reply with it.
 fn user_message_only(prompt: &str) -> &str {
-    // Desktop agent prompts wrap the user's Indonesian/English TASK inside a
-    // long English instruction and accessibility-tree block without `User: `.
-    // Reading only the TASK line prevents the English wrapper from overriding
-    // the user's language.
     if prompt.starts_with("You are Piko Desktop Agent") {
         if let Some(start) = prompt.find("\n\nTASK: ") {
             let after_task = &prompt[start + "\n\nTASK: ".len()..];
@@ -163,7 +139,6 @@ fn user_message_only(prompt: &str) -> &str {
     }
     let message = current_message(prompt);
     for marker in [
-        "\n[ACTIVE SKILLS & MCP EXTENSIONS]",
         "\n\n[REAL STORAGE DIAGNOSTICS",
         "\n\n[DATA REAL DIAGNOSTIK",
         "\n\n[LIVE WEB DATA",
@@ -203,9 +178,6 @@ fn system_prompt_for(prompt: &str, model: &str) -> String {
     }
 }
 
-// Only the insertion is serialized. This keeps two quick drops from emitting
-// their lists out of order, without making the second drop wait for the first
-// one's (possibly very slow) thumbnail previews.
 static SHELF_ADD_QUEUE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[derive(Clone, Serialize)]
@@ -363,8 +335,6 @@ fn set_audio_volume(volume: f64, muted: bool) -> audio::AudioInfo {
 
 #[tauri::command]
 async fn brightness_state() -> brightness::BrightnessInfo {
-    // A WMI query costs a few milliseconds, and the notch polls it: off the
-    // main thread so a slow provider can never stall the shell's frames.
     tauri::async_runtime::spawn_blocking(brightness::state)
         .await
         .unwrap_or_default()
@@ -382,19 +352,24 @@ async fn fetch_lyrics(
 }
 
 #[tauri::command]
-fn agent_sessions() -> Vec<agents::AgentSession> {
-    agents::sessions()
-}
-
-#[tauri::command]
 fn dismiss_agent(app: AppHandle, id: String) {
     agents::dismiss(&id);
     let _ = app.emit("piko://agents", agents::sessions());
 }
 
 #[tauri::command]
-fn install_agent_hooks() -> InstallResult {
-    integrations::install("all")
+fn agent_approvals() -> Vec<agents::AgentApproval> {
+    agents::approvals()
+}
+
+#[tauri::command]
+fn agent_approval_answer(app: AppHandle, id: String, decision: String) -> bool {
+    agents::answer(&app, &id, &decision)
+}
+
+#[tauri::command]
+fn set_agent_access(mode: String) {
+    agents::set_access_mode(&mode);
 }
 
 #[tauri::command]
@@ -411,8 +386,6 @@ fn open_settings(uri: Option<String>) -> Result<(), String> {
     Ok(())
 }
 
-/// Opens a web link in the user's own browser. The scheme is validated here so
-/// a model can never hand the shell a `file:` or `shell:` target.
 #[tauri::command]
 fn open_url(url: String) -> Result<(), String> {
     let target = url.trim();
@@ -440,15 +413,6 @@ fn shelf_clear(app: AppHandle, state: State<'_, AppState>) -> Vec<ShelfItem> {
     items
 }
 
-// Clipboard history lives apart from the shelf: copied text is a log you
-// review and re-copy, dropped files are things you open.
-#[tauri::command]
-fn clip_add(app: AppHandle, state: State<'_, AppState>, lines: Vec<String>) -> Vec<ClipItem> {
-    let items = state.clips.add(lines);
-    let _ = app.emit("piko://clips", items.clone());
-    items
-}
-
 #[tauri::command]
 fn clip_remove(app: AppHandle, state: State<'_, AppState>, id: String) -> Vec<ClipItem> {
     let items = state.clips.remove(&id);
@@ -463,12 +427,6 @@ fn clip_clear(app: AppHandle, state: State<'_, AppState>) -> Vec<ClipItem> {
     items
 }
 
-/// Drag shelf files back out into Explorer, a chat window, anywhere.
-///
-/// Windows runs the native drag loop on the UI thread, so the work is handed
-/// over there and this command waits until the drop (or cancel) returns. The
-/// boolean is true only for a real drop: the frontend uses it to decide whether
-/// the card should leave the tray (a cancelled drag must not delete anything).
 #[tauri::command]
 async fn shelf_drag_out(app: AppHandle, paths: Vec<String>) -> Result<bool, String> {
     if paths.is_empty() {
@@ -567,8 +525,6 @@ fn default_model(provider: &str) -> &'static str {
 }
 
 fn connect_error(label: &str, error: reqwest::Error) -> String {
-    // reqwest's Display stops at "error sending request"; the source carries
-    // the real reason (DNS, proxy, TLS), which is what makes it fixable.
     let detail = std::error::Error::source(&error)
         .map(|source| source.to_string())
         .unwrap_or_default();
@@ -579,9 +535,6 @@ fn connect_error(label: &str, error: reqwest::Error) -> String {
     }
 }
 
-/// Providers answer errors with a JSON envelope. Dumping the whole body into
-/// the chat bubble (as the first build did) buries the one sentence that
-/// matters, so pull `error.message` out and clip anything left over.
 fn api_error(label: &str, status: reqwest::StatusCode, body: &str) -> String {
     let parsed: Option<serde_json::Value> = serde_json::from_str(body).ok();
     let message = parsed
@@ -611,13 +564,10 @@ fn api_error(label: &str, status: reqwest::StatusCode, body: &str) -> String {
     }
 }
 
-/// One file the user attached to a question. Images go to the model as image
-/// parts; text and spreadsheets are already folded into the prompt by the UI.
 #[derive(serde::Deserialize, Clone)]
 struct Attachment {
     name: String,
     mime: String,
-    /// Base64, without the `data:` prefix.
     data: String,
 }
 
@@ -646,8 +596,6 @@ fn claude_blocks(prompt: &str, images: &[Attachment]) -> Vec<serde_json::Value> 
     blocks
 }
 
-/// A bare string when there is nothing attached keeps the request in the shape
-/// every OpenAI-compatible endpoint understands.
 fn openai_content(prompt: &str, images: &[Attachment]) -> serde_json::Value {
     if images.is_empty() {
         return serde_json::Value::String(prompt.to_string());
@@ -681,7 +629,7 @@ struct AiAnswer {
     text: String,
     input_tokens: u32,
     output_tokens: u32,
-    context_window: u32, // model's total context window size (0 if unknown)
+    context_window: u32,
 }
 
 #[tauri::command]
@@ -693,7 +641,6 @@ async fn ask_ai(
     endpoint: Option<String>,
     attachments: Option<Vec<Attachment>>,
 ) -> Result<AiAnswer, String> {
-    // The catalogue speaks models.dev ids; old saved picks used short aliases.
     let p = match provider.trim().to_lowercase().as_str() {
         "gemini" => "google",
         "claude" => "anthropic",
@@ -722,8 +669,6 @@ async fn ask_ai(
         hint.trim().trim_end_matches('/').to_string()
     };
     let images = image_attachments(&attachments);
-    // Naming the pictures in the text lets the model refer to them ("the
-    // second screenshot") and keeps the attachment list visible in history.
     let mut prompt = prompt;
     if !images.is_empty() {
         let names: Vec<String> = images.iter().map(|file| file.name.clone()).collect();
@@ -735,8 +680,6 @@ async fn ask_ai(
         ));
     }
     let label = if p.is_empty() { "AI".to_string() } else { p.clone() };
-    // Every provider gets the identity rules plus this turn's language, so the
-    // answer follows whoever is typing, not the last saved setting.
     let identity_model = if model.trim().is_empty() {
         default_model(&p).to_string()
     } else {
@@ -781,10 +724,40 @@ async fn ask_ai(
             }
 
             let data: serde_json::Value = resp.json().await.map_err(|e| format!("Invalid JSON: {e}"))?;
-            let answer = data["candidates"][0]["content"]["parts"][0]["text"]
-                .as_str()
-                .unwrap_or("No response from Gemini")
-                .to_string();
+            let answer = data["candidates"][0]["content"]["parts"]
+                .as_array()
+                .map(|parts| {
+                    parts
+                        .iter()
+                        .filter(|part| part["thought"].as_bool() != Some(true))
+                        .filter_map(|part| part["text"].as_str())
+                        .collect::<Vec<_>>()
+                        .join("")
+                })
+                .unwrap_or_default();
+            if answer.trim().is_empty() {
+                let block = data["promptFeedback"]["blockReason"]
+                    .as_str()
+                    .unwrap_or("");
+                let finish = data["candidates"][0]["finishReason"]
+                    .as_str()
+                    .unwrap_or("");
+                let reason = if block.is_empty() { finish } else { block };
+                return Err(match reason {
+                    "" => format!(
+                        "{label} returned an empty answer. Try again, or pick another model in Settings > Piko AI."
+                    ),
+                    "SAFETY" | "PROHIBITED_CONTENT" | "BLOCKLIST" => format!(
+                        "{label} blocked this answer for safety ({reason}). Rephrase the request, or pick another model."
+                    ),
+                    "MAX_TOKENS" => format!(
+                        "{label} ran out of output tokens before writing an answer (MAX_TOKENS). Shorten the request or pick another model."
+                    ),
+                    other => format!(
+                        "{label} returned no text ({other}). Try again, or pick another model."
+                    ),
+                });
+            }
             let input_tokens = data["usageMetadata"]["promptTokenCount"].as_u64().unwrap_or(0) as u32;
             let output_tokens = data["usageMetadata"]["candidatesTokenCount"].as_u64().unwrap_or(0) as u32;
             let context_window: u32 = if m.contains("gemini-2.0-flash") {
@@ -883,8 +856,6 @@ async fn ask_ai(
     }
 }
 
-/// Where answers and generated images land: a Piko folder inside Downloads (or
-/// Documents on a machine without one).
 fn output_dir(app: &AppHandle) -> PathBuf {
     let base = app
         .path()
@@ -896,8 +867,6 @@ fn output_dir(app: &AppHandle) -> PathBuf {
     dir
 }
 
-/// Files are named after the chat, never overwriting: `cara-install-node.md`,
-/// then `cara-install-node-2.md`.
 fn unique_path(dir: &std::path::Path, hint: &str, extension: &str) -> PathBuf {
     let mut slug: String = hint
         .chars()
@@ -940,9 +909,8 @@ fn save_output(
     Ok(path.to_string_lossy().to_string())
 }
 
-// ---------- files the model writes ----------
+/* files the model writes */
 
-/// One file out of a `<<<FILE path>>>` block in an answer.
 #[derive(Deserialize, Clone)]
 struct OutFile {
     path: String,
@@ -953,14 +921,11 @@ struct OutFile {
 #[serde(rename_all = "camelCase")]
 struct SavedArtifact {
     path: String,
-    /// "zip" when several files were bundled, "file" for a single one.
     kind: String,
     names: Vec<String>,
     bytes: u64,
 }
 
-/// A model-supplied path is untrusted: keep it relative, drop `..`, and strip
-/// the drive colon, so nothing can land outside the Piko folder.
 fn safe_member(path: &str) -> String {
     let parts: Vec<String> = path
         .replace('\\', "/")
@@ -976,9 +941,6 @@ fn safe_member(path: &str) -> String {
     }
 }
 
-/// Writes the files an answer carries. A single file lands as itself; a whole
-/// project is bundled into one `.zip` named after the chat, so the card in the
-/// bubble is always one thing to open.
 #[tauri::command]
 fn save_files(app: AppHandle, _hint: String, files: Vec<OutFile>) -> Result<SavedArtifact, String> {
     let files: Vec<(String, String)> = files
@@ -1023,7 +985,6 @@ fn save_files(app: AppHandle, _hint: String, files: Vec<OutFile>) -> Result<Save
         });
     }
 
-    // Multiple files: bundle into a zip using root directory or clean project name
     let zip_name = {
         let first_path = &files[0].0;
         if let Some((root, _)) = first_path.split_once('/') {
@@ -1056,8 +1017,6 @@ fn save_files(app: AppHandle, _hint: String, files: Vec<OutFile>) -> Result<Save
 fn write_zip(target: &std::path::Path, files: &[(String, String)]) -> Result<(), String> {
     let handle = std::fs::File::create(target).map_err(|error| format!("Gagal membuat file: {error}"))?;
     let mut zipper = zip::ZipWriter::new(handle);
-    // Stored, not deflated: source files are already small, and skipping the
-    // compressor keeps this dependency small (no C, no extra build time).
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Stored);
     for (name, content) in files {
@@ -1083,7 +1042,6 @@ fn write_zip(target: &std::path::Path, files: &[(String, String)]) -> Result<(),
     Ok(())
 }
 
-/// The card in the bubble opens Windows Explorer on the file it just wrote.
 #[tauri::command]
 fn reveal_path(path: String) -> Result<(), String> {
     let target = std::path::PathBuf::from(&path);
@@ -1140,7 +1098,6 @@ async fn generate_image(
         hint.trim().trim_end_matches('/').to_string()
     };
 
-    // Both routes answer with base64 bytes; everything after that is shared.
     let (bytes, mime) = match p.as_str() {
         "google" => {
             let m = if model.trim().is_empty() {
@@ -1256,7 +1213,6 @@ struct WebHit {
     snippet: String,
 }
 
-/// Everything between `<` and `>` is markup; the visible text is what is left.
 fn strip_tags(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut in_tag = false;
@@ -1271,8 +1227,34 @@ fn strip_tags(text: &str) -> String {
     out
 }
 
-/// `&amp;` decodes last: doing it first would turn `&amp;lt;` into a real tag.
+fn decode_numeric_entities(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("&#") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let Some(end) = after.find(';') else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let body = &after[..end];
+        let code = if let Some(hex) = body.strip_prefix('x').or_else(|| body.strip_prefix('X')) {
+            u32::from_str_radix(hex, 16).ok()
+        } else {
+            body.parse::<u32>().ok()
+        };
+        match code.and_then(char::from_u32) {
+            Some(ch) => out.push(ch),
+            None => out.push_str(&rest[start..start + 2 + end + 1]),
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
 fn decode_entities(text: &str) -> String {
+    let text = decode_numeric_entities(text);
     text.replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
@@ -1314,8 +1296,6 @@ fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
-/// DuckDuckGo wraps every hit in `/l/?uddg=<encoded>&rut=...`; the real
-/// destination is the `uddg` parameter, not the wrapper.
 fn normalize_hit_url(href: &str) -> String {
     let raw = href.trim();
     if raw.is_empty() {
@@ -1338,9 +1318,6 @@ fn normalize_hit_url(href: &str) -> String {
     }
 }
 
-/// Decode the base64url payload Bing puts in its redirect links. It is plain
-/// base64url (no padding), so a tiny loop is enough and no dependency is
-/// needed for the fallback search.
 fn base64url_decode(input: &str) -> Option<String> {
     let mut out: Vec<u8> = Vec::with_capacity(input.len());
     let mut buf: u32 = 0;
@@ -1365,8 +1342,6 @@ fn base64url_decode(input: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// Bing hides the destination in `/ck/a?...&u=a1<base64>`; the `a1` marks a
-/// normal result. Anything that is not a redirect is used as-is.
 fn bing_hit_url(href: &str) -> String {
     let href = decode_entities(href);
     if let Some(at) = href.find("u=a1") {
@@ -1383,13 +1358,6 @@ fn bing_hit_url(href: &str) -> String {
     normalize_hit_url(&href)
 }
 
-/// The lite page is the one search surface that still answers a plain GET with
-/// readable HTML and no key. Each hit is an `<a class='result-link'>` followed
-/// by a `<td class='result-snippet'>`, so the rows can be walked with two
-/// markers instead of pulling in an HTML parser.
-///
-/// DuckDuckGo is the primary engine, but it blocks some networks outright, so
-/// `parse_bing_results` below keeps search alive when that happens.
 fn parse_search_results(html: &str, limit: usize) -> Vec<WebHit> {
     let marker = "class='result-link'>";
     let parts: Vec<&str> = html.split(marker).collect();
@@ -1404,7 +1372,6 @@ fn parse_search_results(html: &str, limit: usize) -> Vec<WebHit> {
             continue;
         }
 
-        // The opening `<a href="...">` is the tail of the previous chunk.
         let previous = parts[index - 1];
         let href = previous
             .rfind("href=\"")
@@ -1443,9 +1410,6 @@ fn parse_search_results(html: &str, limit: usize) -> Vec<WebHit> {
     hits
 }
 
-/// Bing's organic results are `<li class="b_algo">` blocks: the title sits in
-/// the `<h2>` anchor, the destination in the redirect href, and the snippet in
-/// the first `<p>`. No script runs, so this walks those three markers.
 fn parse_bing_results(html: &str, limit: usize) -> Vec<WebHit> {
     let mut hits: Vec<WebHit> = Vec::new();
     for block in html.split("<li class=\"b_algo\"").skip(1) {
@@ -1473,7 +1437,6 @@ fn parse_bing_results(html: &str, limit: usize) -> Vec<WebHit> {
             .unwrap_or_default();
         let mut url = bing_hit_url(&href);
         if url.is_empty() {
-            // The grey breadcrumb under the title still names the site.
             if let Some(at) = block.find("<cite") {
                 let tail = &block[at..];
                 if let Some(gt) = tail.find('>') {
@@ -1522,6 +1485,673 @@ fn parse_bing_results(html: &str, limit: usize) -> Vec<WebHit> {
     hits
 }
 
+/*  social profiles */
+
+fn social_username(value: &str) -> Result<String, String> {
+    let name = value.trim().trim_start_matches('@');
+    if name.is_empty() {
+        return Err("Type a username first.".into());
+    }
+    if name.len() > 30
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_')
+    {
+        return Err("A username only carries letters, numbers, dots and underscores.".into());
+    }
+    Ok(name.to_string())
+}
+
+fn social_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .user_agent(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+             (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        )
+        .build()
+        .map_err(|e| format!("Failed to create HTTP client: {e}"))
+}
+
+fn brace_object(html: &str, marker: &str) -> Option<String> {
+    let start = html.find(marker)? + marker.len();
+    let rest = &html[start..];
+    let open = rest.find('{')?;
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (index, ch) in rest[open..].char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(rest[open..open + index + 1].to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn social_count(user: &serde_json::Value, key: &str) -> serde_json::Value {
+    match user.get(key).and_then(|value| value.as_i64()) {
+        Some(count) => serde_json::json!(count.abs()),
+        None => serde_json::Value::Null,
+    }
+}
+
+fn parse_tiktok_user(html: &str, fallback: &str) -> Result<serde_json::Value, String> {
+    let object = brace_object(html, "\"userInfo\":")
+        .ok_or_else(|| format!("TikTok returned no profile for @{fallback}."))?;
+    let user: serde_json::Value = serde_json::from_str(&object)
+        .map_err(|_| "TikTok sent a profile Piko could not read.".to_string())?;
+    let handle = user
+        .get("uniqueId")
+        .and_then(|value| value.as_str())
+        .unwrap_or(fallback)
+        .to_string();
+    let nickname = user
+        .get("nickname")
+        .and_then(|value| value.as_str())
+        .unwrap_or(handle.as_str())
+        .to_string();
+    Ok(serde_json::json!({
+        "platform": "tiktok",
+        "username": handle,
+        "name": nickname,
+        "handle": handle,
+        "avatar": user.get("avatarThumbUrl").and_then(|v| v.as_str()).unwrap_or(""),
+        "bio": user.get("signature").and_then(|v| v.as_str()).unwrap_or(""),
+        "verified": user.get("verified").and_then(|v| v.as_bool()).unwrap_or(false),
+        "stats": {
+            "followers": social_count(&user, "followerCount"),
+            "following": social_count(&user, "followingCount"),
+            "posts": social_count(&user, "videoCount"),
+            "likes": social_count(&user, "heartCount"),
+        },
+        "url": format!("https://www.tiktok.com/@{handle}"),
+    }))
+}
+
+fn parse_x_user(payload: &serde_json::Value, fallback: &str) -> Result<serde_json::Value, String> {
+    let user = payload
+        .get("user")
+        .ok_or_else(|| format!("X returned no profile for @{fallback}."))?;
+    let handle = user
+        .get("screen_name")
+        .and_then(|value| value.as_str())
+        .unwrap_or(fallback)
+        .to_string();
+    let nickname = user
+        .get("name")
+        .and_then(|value| value.as_str())
+        .unwrap_or(handle.as_str())
+        .to_string();
+    let verified = user
+        .get("verification")
+        .and_then(|value| value.get("verified"))
+        .and_then(|value| value.as_bool())
+        .or_else(|| user.get("verified").and_then(|value| value.as_bool()))
+        .unwrap_or(false);
+    Ok(serde_json::json!({
+        "platform": "x",
+        "username": handle,
+        "name": nickname,
+        "handle": handle,
+        "avatar": user.get("avatar_url").and_then(|v| v.as_str()).unwrap_or(""),
+        "bio": user.get("description").and_then(|v| v.as_str()).unwrap_or(""),
+        "verified": verified,
+        "stats": {
+            "followers": social_count(user, "followers"),
+            "following": social_count(user, "following"),
+            "posts": social_count(user, "tweets"),
+            "likes": social_count(user, "likes"),
+        },
+        "url": format!("https://x.com/{handle}"),
+    }))
+}
+
+fn social_crawler_client_as(agent: &str) -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(18))
+        .user_agent(agent)
+        .redirect(reqwest::redirect::Policy::limited(8))
+        .build()
+        .map_err(|e| format!("Failed to create HTTP client: {e}"))
+}
+
+fn social_crawler_client() -> Result<reqwest::Client, String> {
+    social_crawler_client_as(LINK_PREVIEW_AGENT)
+}
+
+const LINK_PREVIEW_AGENT: &str =
+    "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)";
+const BOT_AGENT: &str =
+    "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)";
+const BROWSER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+async fn social_page(
+    client: &reqwest::Client,
+    url: &str,
+    label: &str,
+) -> Result<String, String> {
+    let response = client
+        .get(url)
+        .header(reqwest::header::ACCEPT_LANGUAGE, "en-US,en;q=0.9")
+        .send()
+        .await
+        .map_err(|error| connect_error(label, error))?;
+    if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return Err(format!("{label} is rate-limiting right now. Try Refresh in a minute."));
+    }
+    if !response.status().is_success() {
+        return Err(format!("{label} answered {}.", response.status()));
+    }
+    response
+        .text()
+        .await
+        .map_err(|error| format!("{label}: unreadable page ({error})"))
+}
+
+fn meta_content(html: &str, property: &str) -> Option<String> {
+    let needle = format!("property=\"{property}\"");
+    let mut from = 0;
+    while let Some(found) = html[from..].find(&needle) {
+        let at = from + found;
+        let tag_start = html[..at].rfind("<meta").unwrap_or(at);
+        let tag_end = html[at..]
+            .find('>')
+            .map(|end| at + end)
+            .unwrap_or(html.len());
+        let tag = &html[tag_start..tag_end];
+        if let Some(open) = tag.find("content=\"") {
+            let rest = &tag[open + 9..];
+            if let Some(end) = rest.find('"') {
+                return Some(decode_entities(&rest[..end]));
+            }
+        }
+        from = at + needle.len();
+    }
+    None
+}
+
+fn compact_count(text: &str) -> Option<i64> {
+    let trimmed = text.trim();
+    let token: String = trimmed
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == ',' || *c == '.')
+        .collect();
+    if token.is_empty() {
+        return None;
+    }
+    let suffix = trimmed[token.len()..].chars().next().map(|c| c.to_ascii_uppercase());
+    let number: f64 = token.replace(',', "").parse().ok()?;
+    let scale = match suffix {
+        Some('K') => 1_000.0,
+        Some('M') => 1_000_000.0,
+        Some('B') => 1_000_000_000.0,
+        _ => 1.0,
+    };
+    Some((number * scale).round() as i64)
+}
+
+fn description_counts(description: &str) -> (Option<i64>, Option<i64>, Option<i64>) {
+    let head = description.split(" - ").next().unwrap_or(description);
+    let cleaned = head.replace(", ", "\u{1}");
+    let mut followers = None;
+    let mut following = None;
+    let mut posts = None;
+    for part in cleaned.split(['\u{1}', '\u{2022}']) {
+        let mut words = part.split_whitespace();
+        let Some(value) = words.next().and_then(compact_count) else {
+            continue;
+        };
+        let label = words.next().unwrap_or("").to_ascii_lowercase();
+        if label.starts_with("following") {
+            following = Some(value);
+        } else if label.starts_with("follower") {
+            followers = Some(value);
+        } else if label.starts_with("post") || label.starts_with("thread") {
+            posts = Some(value);
+        }
+    }
+    (followers, following, posts)
+}
+
+fn parse_meta_profile(
+    html: &str,
+    platform: &str,
+    label: &str,
+    fallback: &str,
+) -> Result<serde_json::Value, String> {
+    let description = meta_content(html, "og:description")
+        .ok_or_else(|| format!("{label} returned no public profile for @{fallback}."))?;
+    let title = meta_content(html, "og:title").unwrap_or_default();
+    let name = title
+        .split(" (")
+        .next()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(fallback)
+        .to_string();
+    let handle = title
+        .find("(@")
+        .and_then(|start| {
+            let rest = &title[start + 2..];
+            rest.find(')').map(|end| rest[..end].to_string())
+        })
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| fallback.to_string());
+    if name.is_empty() && description.is_empty() {
+        return Err(format!("{label} returned no public profile for @{fallback}."));
+    }
+    let (followers, following, posts) = description_counts(&description);
+    let looks_like_profile = description.to_ascii_lowercase().contains("photos and videos from")
+        || followers.is_some()
+        || following.is_some()
+        || posts.is_some();
+    if !looks_like_profile {
+        return Err(format!("{label} returned no public profile for @{fallback}."));
+    }
+    let url = match platform {
+        "threads" => format!("https://www.threads.com/@{handle}"),
+        _ => format!("https://www.instagram.com/{handle}/"),
+    };
+    Ok(serde_json::json!({
+        "platform": platform,
+        "username": handle,
+        "name": name,
+        "handle": handle,
+        "avatar": meta_content(html, "og:image").unwrap_or_default(),
+        "bio": "",
+        "verified": false,
+        "stats": {
+            "followers": followers.map(serde_json::Value::from).unwrap_or(serde_json::Value::Null),
+            "following": following.map(serde_json::Value::from).unwrap_or(serde_json::Value::Null),
+            "posts": posts.map(serde_json::Value::from).unwrap_or(serde_json::Value::Null),
+            "likes": serde_json::Value::Null,
+        },
+        "url": url,
+    }))
+}
+
+fn social_has_counts(profile: &Option<serde_json::Value>) -> bool {
+    profile
+        .as_ref()
+        .map(|profile| {
+            ["followers", "following", "posts"]
+                .iter()
+                .any(|field| !profile["stats"][field].is_null())
+        })
+        .unwrap_or(false)
+}
+
+async fn instagram_api_profile(client: &reqwest::Client, name: &str) -> Option<serde_json::Value> {
+    let response = client
+        .get(format!(
+            "https://www.instagram.com/api/v1/users/web_profile_info/?username={name}"
+        ))
+        .header("x-ig-app-id", "936619743392459")
+        .header(reqwest::header::ACCEPT, "*/*")
+        .header(reqwest::header::REFERER, format!("https://www.instagram.com/{name}/"))
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let payload = response.json::<serde_json::Value>().await.ok()?;
+    let user = payload.get("data")?.get("user")?;
+    let handle = user
+        .get("username")
+        .and_then(|value| value.as_str())
+        .unwrap_or(name)
+        .to_string();
+    if handle.is_empty() {
+        return None;
+    }
+    let count = |key: &str| -> serde_json::Value {
+        user.get(key)
+            .and_then(|edge| edge.get("count"))
+            .and_then(|value| value.as_i64())
+            .map(serde_json::Value::from)
+            .unwrap_or(serde_json::Value::Null)
+    };
+    let name_text = user
+        .get("full_name")
+        .and_then(|value| value.as_str())
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or(&handle)
+        .to_string();
+    Some(serde_json::json!({
+        "platform": "instagram",
+        "username": handle,
+        "name": name_text,
+        "handle": handle,
+        "avatar": user
+            .get("profile_pic_url_hd")
+            .or_else(|| user.get("profile_pic_url"))
+            .and_then(|value| value.as_str())
+            .unwrap_or_default(),
+        "bio": user.get("biography").and_then(|value| value.as_str()).unwrap_or_default(),
+        "verified": user.get("is_verified").and_then(|value| value.as_bool()).unwrap_or(false),
+        "stats": {
+            "followers": count("edge_followed_by"),
+            "following": count("edge_follow"),
+            "posts": count("edge_owner_to_timeline_media"),
+            "likes": serde_json::Value::Null,
+        },
+        "url": format!("https://www.instagram.com/{handle}/"),
+    }))
+}
+
+fn unescape_once(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '\\' && i + 1 < chars.len() {
+            match chars[i + 1] {
+                '"' => {
+                    out.push('"');
+                    i += 2;
+                    continue;
+                }
+                '/' => {
+                    out.push('/');
+                    i += 2;
+                    continue;
+                }
+                '\\' => {
+                    out.push('\\');
+                    i += 2;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+fn unescape_json_ish(html: &str) -> String {
+    let mut text = html.to_string();
+    for _ in 0..3 {
+        text = unescape_once(&text);
+    }
+    text
+}
+
+fn number_after(text: &str, marker: &str) -> Option<i64> {
+    let start = text.find(marker)? + marker.len();
+    let digits: String = text[start..]
+        .chars()
+        .skip_while(|c| c.is_whitespace())
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse().ok()
+}
+
+fn string_after(text: &str, marker: &str) -> Option<String> {
+    let start = text.find(marker)? + marker.len();
+    let rest = &text[start..];
+    let end = rest.find('"')?;
+    let value = decode_entities(&rest[..end]);
+    Some(value)
+}
+
+fn parse_instagram_embed(html: &str, fallback: &str) -> Option<serde_json::Value> {
+    let text = unescape_json_ish(html);
+    let followers = number_after(&text, "\"followers_count\":")
+        .or_else(|| number_after(&text, "\"edge_followed_by\":{\"count\":"));
+    let posts = number_after(&text, "\"posts_count\":")
+        .or_else(|| number_after(&text, "\"edge_owner_to_timeline_media\":{\"count\":"));
+    let name = string_after(&text, "\"full_name\":\"")
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    if followers.is_none() && posts.is_none() && name.is_none() {
+        return None;
+    }
+    let handle = string_after(&text, "\"username\":\"")
+        .filter(|value| value.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_'))
+        .unwrap_or_else(|| fallback.to_string());
+    let avatar = string_after(&text, "\"profile_pic_url\":\"").unwrap_or_default();
+    Some(serde_json::json!({
+        "platform": "instagram",
+        "username": handle,
+        "name": name.unwrap_or_else(|| fallback.to_string()),
+        "handle": handle,
+        "avatar": avatar,
+        "bio": "",
+        "verified": false,
+        "stats": {
+            "followers": followers.map(serde_json::Value::from).unwrap_or(serde_json::Value::Null),
+            "following": serde_json::Value::Null,
+            "posts": posts.map(serde_json::Value::from).unwrap_or(serde_json::Value::Null),
+            "likes": serde_json::Value::Null,
+        },
+        "url": format!("https://www.instagram.com/{handle}/"),
+    }))
+}
+
+fn merge_social_profiles(
+    base: Option<serde_json::Value>,
+    extra: Option<serde_json::Value>,
+) -> Option<serde_json::Value> {
+    let (mut base, extra) = match (base, extra) {
+        (Some(base), Some(extra)) => (base, extra),
+        (Some(base), None) => return Some(base),
+        (None, Some(extra)) => return Some(extra),
+        (None, None) => return None,
+    };
+    let Some(extra) = extra.as_object() else {
+        return Some(base);
+    };
+    let Some(slots) = base.as_object_mut() else {
+        return Some(base);
+    };
+    for (key, value) in extra {
+        if key == "stats" {
+            if let (Some(target), Some(source)) = (
+                slots.get_mut("stats").and_then(|value| value.as_object_mut()),
+                value.as_object(),
+            ) {
+                for (field, number) in source {
+                    let missing = target.get(field).map(|held| held.is_null()).unwrap_or(true);
+                    if missing && !number.is_null() {
+                        target.insert(field.clone(), number.clone());
+                    }
+                }
+            }
+            continue;
+        }
+        let empty = slots
+            .get(key)
+            .map(|held| held.is_null() || held.as_str() == Some(""))
+            .unwrap_or(true);
+        if empty {
+            slots.insert(key.clone(), value.clone());
+        }
+    }
+    Some(base)
+}
+
+fn parse_bluesky_profile(
+    payload: &serde_json::Value,
+    fallback: &str,
+) -> Result<serde_json::Value, String> {
+    let handle = payload
+        .get("handle")
+        .and_then(|value| value.as_str())
+        .unwrap_or(fallback)
+        .to_string();
+    if payload.get("did").is_none() {
+        return Err(format!("Bluesky returned no profile for @{fallback}."));
+    }
+    let name = payload
+        .get("displayName")
+        .and_then(|value| value.as_str())
+        .filter(|value| !value.is_empty())
+        .unwrap_or(handle.as_str())
+        .to_string();
+    let verified = payload
+        .get("verification")
+        .and_then(|value| value.get("verifiedStatus"))
+        .and_then(|value| value.as_str())
+        .map(|status| status == "valid")
+        .unwrap_or(false);
+    Ok(serde_json::json!({
+        "platform": "bluesky",
+        "username": handle,
+        "name": name,
+        "handle": handle,
+        "avatar": payload.get("avatar").and_then(|v| v.as_str()).unwrap_or(""),
+        "bio": payload.get("description").and_then(|v| v.as_str()).unwrap_or(""),
+        "verified": verified,
+        "stats": {
+            "followers": social_count(payload, "followersCount"),
+            "following": social_count(payload, "followsCount"),
+            "posts": social_count(payload, "postsCount"),
+            "likes": serde_json::Value::Null,
+        },
+        "url": format!("https://bsky.app/profile/{handle}"),
+    }))
+}
+
+#[tauri::command]
+async fn social_stats(
+    platform: String,
+    username: String,
+) -> Result<serde_json::Value, String> {
+    let name = social_username(&username)?;
+    let client = social_client()?;
+    match platform.as_str() {
+        "tiktok" => {
+            let url = format!("https://www.tiktok.com/embed/@{name}");
+            let response = client
+                .get(&url)
+                .header(reqwest::header::ACCEPT_LANGUAGE, "en-US,en;q=0.9")
+                .send()
+                .await
+                .map_err(|error| connect_error("TikTok", error))?;
+            if !response.status().is_success() {
+                return Err(format!("TikTok answered {}.", response.status()));
+            }
+            let html = response
+                .text()
+                .await
+                .map_err(|error| format!("TikTok: unreadable page ({error})"))?;
+            parse_tiktok_user(&html, &name)
+        }
+        "x" => {
+            let response = client
+                .get(format!("https://api.fxtwitter.com/{name}"))
+                .send()
+                .await
+                .map_err(|error| connect_error("X", error))?;
+            if !response.status().is_success() {
+                return Err(format!("X answered {}.", response.status()));
+            }
+            let payload = response
+                .json::<serde_json::Value>()
+                .await
+                .map_err(|error| format!("X: unreadable answer ({error})"))?;
+            parse_x_user(&payload, &name)
+        }
+        "instagram" | "threads" => {
+            let (url, label) = if platform == "threads" {
+                (format!("https://www.threads.com/@{name}"), "Threads")
+            } else {
+                (format!("https://www.instagram.com/{name}/"), "Instagram")
+            };
+            let mut merged: Option<serde_json::Value> = None;
+            let mut failure = String::new();
+            for agent in [LINK_PREVIEW_AGENT, BOT_AGENT] {
+                if social_has_counts(&merged) {
+                    break;
+                }
+                let Ok(crawler) = social_crawler_client_as(agent) else {
+                    continue;
+                };
+                match social_page(&crawler, &url, label).await {
+                    Ok(html) => {
+                        merged = merge_social_profiles(
+                            merged,
+                            parse_meta_profile(&html, &platform, label, &name).ok(),
+                        );
+                    }
+                    Err(error) => failure = error,
+                }
+            }
+            if platform == "instagram" && !social_has_counts(&merged) {
+                if let Ok(client) = social_crawler_client_as(BROWSER_AGENT) {
+                    merged = merge_social_profiles(
+                        merged,
+                        instagram_api_profile(&client, &name).await,
+                    );
+                }
+            }
+            if platform == "instagram" && !social_has_counts(&merged) {
+                if let Ok(crawler) = social_crawler_client() {
+                    let embed_url = format!("https://www.instagram.com/{name}/embed/");
+                    match social_page(&crawler, &embed_url, label).await {
+                        Ok(html) => {
+                            merged = merge_social_profiles(
+                                merged,
+                                parse_instagram_embed(&html, &name),
+                            );
+                        }
+                        Err(error) => {
+                            if failure.is_empty() {
+                                failure = error;
+                            }
+                        }
+                    }
+                }
+            }
+            merged.ok_or_else(|| {
+                if failure.is_empty() {
+                    format!("{label} returned no public profile for @{name}.")
+                } else {
+                    failure
+                }
+            })
+        }
+        "bluesky" => {
+            let response = client
+                .get("https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile")
+                .query(&[("actor", name.as_str())])
+                .send()
+                .await
+                .map_err(|error| connect_error("Bluesky", error))?;
+            if !response.status().is_success() {
+                return Err(format!("Bluesky answered {}.", response.status()));
+            }
+            let payload = response
+                .json::<serde_json::Value>()
+                .await
+                .map_err(|error| format!("Bluesky: unreadable answer ({error})"))?;
+            parse_bluesky_profile(&payload, &name)
+        }
+        _ => Err(format!("{platform} has no public profile feed.")),
+    }
+}
+
 #[tauri::command]
 async fn web_search(query: String) -> Result<Vec<WebHit>, String> {
     let q = query.trim().to_string();
@@ -1530,8 +2160,6 @@ async fn web_search(query: String) -> Result<Vec<WebHit>, String> {
     }
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
-        // The lite endpoint answers a plain browser UA; reqwest's default one
-        // gets the JS-only page.
         .user_agent(
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
              (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
@@ -1539,7 +2167,6 @@ async fn web_search(query: String) -> Result<Vec<WebHit>, String> {
         .build()
         .map_err(|e| format!("Failed to create HTTP client: {e}"))?;
 
-    // Engine one: DuckDuckGo lite. Fast and clean when the network allows it.
     let mut failure = String::new();
     match client
         .get("https://lite.duckduckgo.com/lite/")
@@ -1559,7 +2186,6 @@ async fn web_search(query: String) -> Result<Vec<WebHit>, String> {
         Err(error) => failure = connect_error("Web search", error),
     }
 
-    // Engine two: Bing's plain HTML. Some networks block DuckDuckGo entirely.
     match client
         .get("https://www.bing.com/search")
         .query(&[("q", q.as_str()), ("setlang", "en"), ("cc", "US")])
@@ -1609,307 +2235,109 @@ async fn web_news(query: Option<String>) -> Result<String, String> {
     web_tools::news(query.as_deref().unwrap_or("")).await
 }
 
-#[tauri::command]
-async fn skills_marketplace(
-    mode: String,
-    query: String,
-    page: u32,
-) -> Result<serde_json::Value, String> {
-    let url = match mode.as_str() {
-        "all-time" | "trending" | "hot" if (1..=50).contains(&page) => {
-            format!("https://www.skills.sh/api/skills/{mode}/{page}")
-        }
-        "search" if query.trim().chars().count() >= 2 => {
-            "https://www.skills.sh/api/search".to_string()
-        }
-        "all-time" | "trending" | "hot" => {
-            return Err("Invalid skills marketplace page.".into());
-        }
-        "search" => return Err("Search query must contain at least two characters.".into()),
-        _ => return Err("Invalid skills marketplace mode.".into()),
-    };
+fn github_repo_path(repo_url: &str) -> Result<String, String> {
+    let url = reqwest::Url::parse(repo_url)
+        .map_err(|_| "Enter a valid GitHub repository URL.".to_string())?;
+    if url.scheme() != "https"
+        || url.host_str() != Some("github.com")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+    {
+        return Err("Contributor source must be a GitHub repository URL.".into());
+    }
 
+    let segments: Vec<_> = url
+        .path_segments()
+        .ok_or_else(|| "Enter a valid GitHub repository URL.".to_string())?
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    if segments.len() != 2 {
+        return Err("Use a repository URL in the form https://github.com/owner/repo.".into());
+    }
+
+    let owner = segments[0];
+    let repo = segments[1].strip_suffix(".git").unwrap_or(segments[1]);
+    let valid_segment = |segment: &str| {
+        !segment.is_empty()
+            && segment.len() <= 100
+            && segment
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    };
+    if !valid_segment(owner) || !valid_segment(repo) {
+        return Err("GitHub repository owner and name contain unsupported characters.".into());
+    }
+
+    Ok(format!("{owner}/{repo}"))
+}
+
+#[derive(Deserialize)]
+struct GithubGraphContributor {
+    author: GithubGraphAuthor,
+    total: u64,
+}
+
+#[derive(Deserialize)]
+struct GithubGraphAuthor {
+    login: String,
+    avatar: String,
+}
+
+#[derive(Serialize)]
+struct SettingsContributor {
+    login: String,
+    avatar_url: String,
+    html_url: String,
+    commits: u64,
+}
+
+#[tauri::command]
+async fn fetch_repo_contributors(repo_url: String) -> Result<Vec<SettingsContributor>, String> {
+    let repo_path = github_repo_path(&repo_url)?;
+    let graph_url = format!("https://github.com/{repo_path}/graphs/contributors-data");
+    let referer = format!("https://github.com/{repo_path}/graphs/contributors");
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .user_agent("Piko Settings")
+        .timeout(Duration::from_secs(20))
+        .user_agent(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+             (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        )
         .build()
         .map_err(|error| format!("Failed to create HTTP client: {error}"))?;
 
-    let mut request = client.get(url);
-    if mode == "search" {
-        request = request.query(&[("q", query.trim()), ("limit", "100")]);
-    }
-
-    let response = request
+    let response = client
+        .get(graph_url)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .header("X-Requested-With", "XMLHttpRequest")
+        .header(reqwest::header::REFERER, referer)
         .send()
         .await
-        .map_err(|error| connect_error("Skills marketplace", error))?;
+        .map_err(|error| connect_error("GitHub contributors", error))?;
+    if response.status() == reqwest::StatusCode::ACCEPTED {
+        return Err(
+            "GitHub is preparing this repository's contributor data. Try again shortly.".into(),
+        );
+    }
     if !response.status().is_success() {
         let status = response.status();
         let body = response.text().await.unwrap_or_default();
-        return Err(api_error("Skills marketplace", status, &body));
+        return Err(api_error("GitHub contributors", status, &body));
     }
 
-    response
+    let rows: Vec<GithubGraphContributor> = response
         .json()
         .await
-        .map_err(|error| format!("Skills marketplace returned invalid JSON: {error}"))
-}
-
-/* mcpmarket.com has no public list API (its /api routes answer 403 to
-   anything but the site itself), but every category page server-renders the
-   servers it contains inside its Next.js payload. Reading each category gives
-   the whole public directory instead of a list we would have to curate. */
-
-fn flight_unescape(html: &str) -> String {
-    let mut out = String::with_capacity(html.len());
-    let mut chars = html.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch != '\\' {
-            out.push(ch);
-            continue;
-        }
-        match chars.peek() {
-            Some('"') => {
-                chars.next();
-                out.push('"');
-            }
-            Some('\\') => {
-                chars.next();
-                out.push('\\');
-            }
-            // \n, \t and friends are left alone: the slice is parsed by
-            // serde_json, which understands them.
-            _ => out.push('\\'),
-        }
-    }
-    out
-}
-
-/* Returns the raw JSON text of the `"<key>":[` array, honouring nested
-   brackets and quoted strings so a description full of punctuation cannot end
-   the slice early. */
-fn embedded_array<'a>(text: &'a str, key: &str) -> Option<&'a str> {
-    let marker = format!("\"{key}\":[");
-    let start = text.find(&marker)? + marker.len() - 1;
-    let bytes = text.as_bytes();
-    let mut depth = 0usize;
-    let mut in_string = false;
-    let mut escaped = false;
-    for index in start..bytes.len() {
-        let byte = bytes[index];
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if byte == b'\\' {
-                escaped = true;
-            } else if byte == b'"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match byte {
-            b'"' => in_string = true,
-            b'[' => depth += 1,
-            b']' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(&text[start..=index]);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-fn category_slugs(text: &str) -> Vec<String> {
-    let mut slugs: Vec<String> = Vec::new();
-    let marker = "/categories/";
-    let mut at = 0usize;
-    while let Some(found) = text[at..].find(marker) {
-        let from = at + found + marker.len();
-        let slug: String = text[from..]
-            .chars()
-            .take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-')
-            .collect();
-        if !slug.is_empty() && !slugs.iter().any(|known| known == &slug) {
-            slugs.push(slug);
-        }
-        at = from;
-    }
-    slugs
-}
-
-async fn fetch_directory_page(client: &reqwest::Client, path: &str) -> Result<String, String> {
-    let url = format!("https://mcpmarket.com{path}");
-    let response = client
-        .get(&url)
-        .send()
-        .await
-        .map_err(|error| connect_error("MCP marketplace", error))?;
-    if !response.status().is_success() {
-        let status = response.status();
-        let body = response.text().await.unwrap_or_default();
-        return Err(api_error("MCP marketplace", status, &body));
-    }
-    response
-        .text()
-        .await
-        .map_err(|error| format!("MCP marketplace: response could not be read ({error})"))
-}
-
-fn directory_servers(html: &str) -> Vec<serde_json::Value> {
-    let text = flight_unescape(html);
-    let Some(raw) = embedded_array(&text, "tools") else {
-        return Vec::new();
-    };
-    let Ok(rows) = serde_json::from_str::<Vec<serde_json::Value>>(raw) else {
-        return Vec::new();
-    };
-
-    let text_of = |row: &serde_json::Value, key: &str| -> String {
-        row.get(key).and_then(|value| value.as_str()).unwrap_or("").to_string()
-    };
-
-    rows.into_iter()
-        .filter(|row| row.get("slug").and_then(|s| s.as_str()).is_some())
-        .map(|row| {
-            let slug = text_of(&row, "slug");
-            let category = text_of(&row, "category");
-            serde_json::json!({
-                "id": format!("mcpmarket:{slug}"),
-                "name": text_of(&row, "name"),
-                "description": text_of(&row, "description"),
-                "category": category,
-                "author": text_of(&row, "owner_name"),
-                "pageUrl": format!("https://mcpmarket.com/server/{slug}"),
-                "mcpUrl": row.get("mcpUrl").and_then(|v| v.as_str()).unwrap_or(""),
-            })
+        .map_err(|error| format!("GitHub returned invalid contributor data: {error}"))?;
+    Ok(rows
+        .into_iter()
+        .map(|row| SettingsContributor {
+            html_url: format!("https://github.com/{}", row.author.login),
+            login: row.author.login,
+            avatar_url: row.author.avatar,
+            commits: row.total,
         })
-        .collect()
-}
-
-static DIRECTORY_CACHE: std::sync::OnceLock<std::sync::Mutex<Option<(std::time::Instant, serde_json::Value)>>> =
-    std::sync::OnceLock::new();
-
-const DIRECTORY_TTL: Duration = Duration::from_secs(600);
-
-#[tauri::command]
-async fn mcp_marketplace_list() -> Result<serde_json::Value, String> {
-    let cache = DIRECTORY_CACHE.get_or_init(|| std::sync::Mutex::new(None));
-    if let Ok(guard) = cache.lock() {
-        if let Some((at, value)) = guard.as_ref() {
-            if at.elapsed() < DIRECTORY_TTL {
-                return Ok(value.clone());
-            }
-        }
-    }
-
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(20))
-        .user_agent("Piko Settings")
-        .build()
-        .map_err(|error| format!("Failed to create HTTP client: {error}"))?;
-
-    // The landing page is only used to learn which categories exist, so a
-    // failure there still leaves the list of servers usable.
-    let index = fetch_directory_page(&client, "/server").await?;
-    let mut servers: Vec<serde_json::Value> = directory_servers(&index);
-    let mut seen: Vec<String> = servers
-        .iter()
-        .filter_map(|row| row.get("id").and_then(|id| id.as_str()).map(str::to_string))
-        .collect();
-
-    let slugs = category_slugs(&flight_unescape(&index));
-    let mut handles = Vec::with_capacity(slugs.len());
-    for slug in slugs {
-        let client = client.clone();
-        handles.push(tauri::async_runtime::spawn(async move {
-            let path = format!("/categories/{slug}");
-            fetch_directory_page(&client, &path).await.ok()
-        }));
-    }
-
-    for handle in handles {
-        let Ok(Some(html)) = handle.await else { continue };
-        for row in directory_servers(&html) {
-            let Some(id) = row.get("id").and_then(|id| id.as_str()).map(str::to_string) else {
-                continue;
-            };
-            if seen.iter().any(|known| known == &id) {
-                continue;
-            }
-            seen.push(id);
-            servers.push(row);
-        }
-    }
-
-    if servers.is_empty() {
-        return Err("MCP Market returned an empty server directory.".into());
-    }
-
-    let value = serde_json::json!({ "servers": servers });
-    if let Ok(mut guard) = cache.lock() {
-        *guard = Some((std::time::Instant::now(), value.clone()));
-    }
-    Ok(value)
-}
-
-#[tauri::command]
-async fn mcp_marketplace_count() -> Result<u64, String> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(20))
-        .user_agent("Piko Settings")
-        .build()
-        .map_err(|error| format!("Failed to create HTTP client: {error}"))?;
-
-    let response = client
-        .get("https://mcpmarket.com/")
-        .send()
-        .await
-        .map_err(|error| connect_error("MCP marketplace", error))?;
-    if !response.status().is_success() {
-        let status = response.status();
-        let body = response.text().await.unwrap_or_default();
-        return Err(api_error("MCP marketplace", status, &body));
-    }
-
-    let html = response
-        .text()
-        .await
-        .map_err(|error| format!("MCP marketplace: unreadable response ({error})"))?;
-
-    // The home page embeds `\"toolStats\":{\"totalCount\":54595,...}` inside a
-    // Next.js flight payload. Read that first; the hero number is a fallback
-    // for the days the payload changes shape.
-    const MARKER: &str = "\\\"toolStats\\\":{\\\"totalCount\\\":";
-    if let Some(at) = html.find(MARKER) {
-        let tail = &html[at + MARKER.len()..];
-        let digits: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
-        if let Ok(total) = digits.parse::<u64>() {
-            if total > 0 {
-                return Ok(total);
-            }
-        }
-    }
-
-    const HERO: &str = "<strong class=\"font-semibold text-foreground\">";
-    if let Some(at) = html.find(HERO) {
-        let tail = &html[at + HERO.len()..];
-        let end = tail.find("</strong>").unwrap_or(0);
-        let digits: String = tail[..end]
-            .chars()
-            .filter(|c| c.is_ascii_digit())
-            .collect();
-        if let Ok(total) = digits.parse::<u64>() {
-            if total > 0 {
-                return Ok(total);
-            }
-        }
-    }
-
-    Err("MCP Market did not return a server count.".into())
+        .collect())
 }
 
 #[tauri::command]
@@ -1960,18 +2388,9 @@ fn piko_ready(window: tauri::WebviewWindow) {
     let _ = window.show();
 }
 
-/* ---------- agent aura ---------- */
+/* agent aura */
 
-// The glow is its own transparent, click-through window over the whole
-// display. Rust owns it because only the native side can make a window that
-// ignores the pointer, refuses focus, and stays out of screen captures; the
-// page inside only paints the colour it is handed.
 static AURA_STATE: Mutex<Option<serde_json::Value>> = Mutex::new(None);
-// The pointer agent-desktop draws itself is macOS-only, so Piko paints its own
-// inside the aura window: a presentation-only cursor that never touches the
-// user's real pointer. Its state is held here so a aura page that loads late
-// can ask for the current position. The page paints only the arrow and the
-// fixed "Piko" pill; no hand, ripple or shadow.
 static CURSOR_STATE: Mutex<Option<serde_json::Value>> = Mutex::new(None);
 
 fn aura_payload() -> Option<serde_json::Value> {
@@ -1979,8 +2398,6 @@ fn aura_payload() -> Option<serde_json::Value> {
 }
 
 fn cursor_payload() -> Option<serde_json::Value> {
-    // Kept here (not only in the page) so a aura window created after the move
-    // can ask for the pointer's latest position instead of starting at centre.
     CURSOR_STATE.lock().ok().and_then(|state| state.clone())
 }
 
@@ -2028,14 +2445,6 @@ fn set_agent_aura(
         .map_err(|error| error.to_string())
 }
 
-// Full screen, above ordinary windows, and invisible to every capture API:
-// Ctrl+Alt+T freezes the desktop with GDI, and the aura must not be part of
-// that frozen frame. `WS_EX_NOACTIVATE` keeps the window from ever taking the
-// keyboard, and `WS_EX_TRANSPARENT` lets the pointer fall through even where
-// the glow is painted.
-/// Hide or reveal one window in capture APIs without touching its position,
-/// focus or z-order. Used for the notch while an agent takes its screenshot;
-/// the aura window keeps this on permanently.
 fn set_capture_excluded(window: &WebviewWindow, excluded: bool) {
     let Ok(hwnd) = window.hwnd() else {
         return;
@@ -2062,12 +2471,6 @@ fn style_aura_window(window: &WebviewWindow) {
     }
 }
 
-/// WebView2 keeps one browser environment per user-data folder, and a window
-/// whose options differ from the one that created that environment is refused
-/// outright (ERROR_INVALID_STATE, 0x8007139F). The notch never takes focus, and
-/// Chromium throttles frame production and stops painting windows it believes
-/// are occluded, which turns every morph into a slideshow. The switches have to
-/// be byte-identical on every window, or the extra panels fail to build at all.
 const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows --disable-renderer-backgrounding";
 
 fn build_aura_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
@@ -2101,9 +2504,6 @@ fn build_aura_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     Ok(window)
 }
 
-/// Bring the aura window up (or build it) without giving it focus. The cursor
-/// and the glow share this window: one full-screen, click-through surface is
-/// cheaper than a second transparent WebView.
 fn ensure_aura_window(app: &AppHandle) -> Option<WebviewWindow> {
     let window = match app.get_webview_window("aura") {
         Some(window) => window,
@@ -2115,12 +2515,12 @@ fn ensure_aura_window(app: &AppHandle) -> Option<WebviewWindow> {
             }
         },
     };
-    let _ = window.set_ignore_cursor_events(true);
-    let _ = window.show();
-    // `show` re-applies the native window styles and drops
-    // WS_EX_NOACTIVATE, so the no-focus bit is restored after it, not before.
-    style_aura_window(&window);
-    let _ = window.set_ignore_cursor_events(true);
+    if !window.is_visible().unwrap_or(false) {
+        let _ = window.set_ignore_cursor_events(true);
+        let _ = window.show();
+        style_aura_window(&window);
+        let _ = window.set_ignore_cursor_events(true);
+    }
     Some(window)
 }
 
@@ -2131,8 +2531,6 @@ fn apply_agent_aura(app: &AppHandle, payload: serde_json::Value) {
         .unwrap_or(false);
     if !active {
         if let Some(window) = app.get_webview_window("aura") {
-            // The page turns its glow off from this payload. The window only
-            // goes away when no presentation cursor is still using it.
             let _ = window.emit("piko://aura", payload);
             if !cursor_is_active() {
                 let _ = window.hide();
@@ -2144,19 +2542,11 @@ fn apply_agent_aura(app: &AppHandle, payload: serde_json::Value) {
         return;
     };
     let _ = window.emit("piko://aura", payload);
-    // The notch keeps the top of the always-on-top band, as it does over the
-    // OCR overlay. Without this the glow covered the collapsed bar.
     if let Some(main) = app.get_webview_window("main") {
         raise_without_focus(&main);
     }
 }
 
-/// Move, label or hide Piko's own agent cursor.
-///
-/// `x` and `y` are normalised to the primary monitor (0..1), so the page can
-/// place the pointer without knowing the pixel size or DPI scale. The aura
-/// window is created on demand and stays click-through and capture-excluded:
-/// this cursor is painted, never delivered as input.
 #[tauri::command]
 fn set_agent_cursor(
     app: AppHandle,
@@ -2221,6 +2611,10 @@ pub fn run() {
         }
     }
 
+    if another_instance_is_running() {
+        return;
+    }
+
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
@@ -2228,44 +2622,30 @@ pub fn run() {
             glass_set_region,
             glass_frame,
             glass_layer_set_visible,
-            glass_layer_set_capturable,
-            glass_layer_set_below_only,
-            desktop_clock_open,
-            desktop_clock_edit,
-            desktop_clock_close,
-            desktop_clock_editing,
-            desktop_clock_set_editing,
-            clock_fullscreen_active,
-            clock_app_active,
-            clock_cursor_over,
             media_control,
             media_seek,
             audio_state,
             set_audio_volume,
             brightness_state,
             fetch_lyrics,
-            agent_sessions,
             agent_aura_state,
             set_agent_aura,
             dismiss_agent,
-            install_agent_hooks,
+            agent_approvals,
+            agent_approval_answer,
+            set_agent_access,
             open_path,
             open_url,
             open_settings,
-            clip_add,
             clip_remove,
             clip_clear,
             shelf_remove,
             shelf_clear,
             shelf_drag_out,
             update_footprint,
-            get_notch_zoom,
-            tray_set_minimal,
             system_notes,
             cursor_snapshot,
             open_settings_window,
-            open_translate_window,
-            translate_seed,
             ocr_begin,
             ocr_raise_notch,
             ocr_frame,
@@ -2279,21 +2659,18 @@ pub fn run() {
             generate_image,
             web_search,
             fetch_web_page,
+            fetch_repo_contributors,
+            social_stats,
             web_weather,
+            sys_monitor::get_system_metrics,
+            get_start_with_windows,
+            set_start_with_windows,
+            sync_tray_notch_size,
             web_finance,
             web_news,
-            skills_marketplace,
-            mcp_marketplace_list,
-            mcp_marketplace_count,
             piko_ready,
             set_ai_mode,
             read_file_attachment,
-            screen_agent_snapshot,
-            screen_agent_click,
-            screen_agent_type,
-            screen_agent_key,
-            screen_agent_scroll,
-            screen_agent_cancel,
             agent_desktop_available,
             agent_desktop_guide,
             agent_desktop_snapshot,
@@ -2337,6 +2714,7 @@ pub fn run() {
 
             spectrum::start(handle.clone());
             agents::start(handle.clone());
+            integrations::auto_install();
             shelf::watch_clipboard(handle.clone(), clips.clone());
 
             let Some(window) = app.get_webview_window("main") else {
@@ -2348,10 +2726,7 @@ pub fn run() {
             // before any drag ever happens. Without this, dropping files shows
             // a ✕ cursor because the drop target is not yet registered.
             position_window(&window);
-            // "Show in screen capture" has been removed: the notch is excluded
-            // from capture from its very first frame, so Desktop Duplication
-            // never photographs the glass it is sampling behind the lens.
-            set_capture_excluded(&window, true);
+            set_capture_excluded(&window, false);
             let _ = window.set_ignore_cursor_events(true);
             let _ = window.set_always_on_top(true);
 
@@ -2361,16 +2736,8 @@ pub fn run() {
                 eprintln!("piko: tray unavailable: {error}");
             }
 
-            // Build the settings window up front and keep it hidden. WebView2
-            // only finishes attaching its controller while the main thread is
-            // pumping messages, so a window first built from inside an IPC call
-            // can come up as an empty grey rectangle with no page in it. Having
-            // it ready also makes the gear feel instant the first time.
             if let Err(error) = build_settings_window(&handle) {
                 eprintln!("piko: settings window unavailable: {error}");
-            }
-            if let Err(error) = build_translate_window(&handle) {
-                eprintln!("piko: translate window unavailable: {error}");
             }
             let (m_w, m_h, m_x, m_y, factor) = match app.primary_monitor().ok().flatten() {
                 Some(monitor) => (
@@ -2385,33 +2752,34 @@ pub fn run() {
             if let Err(error) = build_ocr_window(&handle, m_w, m_h, m_x, m_y, factor) {
                 eprintln!("piko: ocr window unavailable: {error}");
             }
-            // The aura is built here, hidden, like the other secondary
-            // windows: creating a webview for the first time inside an IPC
-            // handler deadlocked the main thread for several seconds.
             if let Err(error) = build_aura_window(&handle) {
                 eprintln!("piko: aura window unavailable: {error}");
             }
-            // Same story for the Desktop Clock. Built on the first toggle it
-            // came up as a window that existed, sat at its default corner and
-            // never painted — the widget then looked simply missing. It is
-            // built here, hidden, so turning the switch on only has to show
-            // a webview that has already attached.
-            if let Err(error) = build_clock_window(&handle) {
-                eprintln!("piko: desktop clock window unavailable: {error}");
-            }
-
-            // Ctrl+Alt+T OCR is triggered explicitly when in Ask Piko.
 
             Ok(())
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
+                if window.label() == "settings" {
+                    let _ = window.emit("settings://hiding", ());
+                }
                 let _ = window.hide();
             }
         })
         .run(tauri::generate_context!())
         .expect("error while running Piko");
+}
+
+fn another_instance_is_running() -> bool {
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::System::Threading::CreateMutexW;
+    let name = HSTRING::from("Local\\PikoNotchInstance");
+    if unsafe { CreateMutexW(None, false, &name) }.is_err() {
+        return false;
+    }
+    unsafe { GetLastError() == ERROR_ALREADY_EXISTS }
 }
 
 fn position_window(window: &tauri::WebviewWindow) {
@@ -2433,10 +2801,6 @@ fn position_window(window: &tauri::WebviewWindow) {
     let _ = window.set_position(tauri::PhysicalPosition::new(x, monitor_position.y));
 }
 
-/// The tray's "Notch size" submenu. `auto` is the app's natural sizing; the
-/// rest scale the whole notch up from there. The value is kept on the Rust
-/// side (tray.json in the data dir) so the checkmark survives a restart and
-/// the notch can ask for it on boot.
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum NotchSize {
@@ -2465,6 +2829,29 @@ impl NotchSize {
         }
     }
 
+    fn scale_and_auto(self) -> (u32, bool) {
+        match self {
+            NotchSize::Auto => (85, true),
+            NotchSize::Small => (100, false),
+            NotchSize::Medium => (115, false),
+            NotchSize::Large => (130, false),
+            NotchSize::Xlarge => (150, false),
+        }
+    }
+
+    fn from_scale_and_auto(scale: u32, auto: bool) -> Option<NotchSize> {
+        if auto {
+            return Some(NotchSize::Auto);
+        }
+        match scale {
+            100 => Some(NotchSize::Small),
+            115 => Some(NotchSize::Medium),
+            130 => Some(NotchSize::Large),
+            150 => Some(NotchSize::Xlarge),
+            _ => None,
+        }
+    }
+
     fn menu_id(self) -> &'static str {
         match self {
             NotchSize::Auto => "size_auto",
@@ -2480,17 +2867,11 @@ impl NotchSize {
     }
 }
 
-/// The checkmark-bearing items of the tray menu, kept alive so a click (or a
-/// change the notch reports) can move a tick in place instead of rebuilding
-/// the whole menu under an open popup.
 struct TrayMenu {
-    minimal: CheckMenuItem<Wry>,
     start_with_windows: CheckMenuItem<Wry>,
     sizes: Vec<(NotchSize, CheckMenuItem<Wry>)>,
     current: Mutex<NotchSize>,
     config: PathBuf,
-    /// The main window's unscaled size, latched before the first zoom fit so
-    /// zooming back to 100% restores the exact frame from tauri.conf.json.
     window_base: Mutex<Option<(f64, f64)>>,
 }
 
@@ -2527,8 +2908,6 @@ fn wide(text: &str) -> Vec<u16> {
 const AUTOSTART_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const AUTOSTART_NAME: &str = "Piko";
 
-/// "Start with Windows" reads and writes the per-user Run key — the same
-/// mechanism every startup app uses, and no elevation is ever involved.
 fn autostart_enabled() -> bool {
     let key = wide(AUTOSTART_KEY);
     let name = wide(AUTOSTART_NAME);
@@ -2564,7 +2943,6 @@ fn set_autostart(enabled: bool) {
             return;
         }
         if enabled {
-            // Quoted so a path with spaces survives the command line.
             if let Ok(exe) = std::env::current_exe() {
                 let path = wide(&format!("\"{}\"", exe.display()));
                 let bytes: Vec<u8> = path.iter().flat_map(|unit| unit.to_le_bytes()).collect();
@@ -2587,13 +2965,43 @@ fn set_notch_size(app: &AppHandle, size: NotchSize) {
     *tray.current.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = size;
     save_tray_config(&tray.config, size);
     fit_main_window(app, size.zoom());
-    let _ = app.emit("piko://notch-size", size.zoom());
+    let (scale, auto) = size.scale_and_auto();
+    let _ = app.emit("piko://notch-size", serde_json::json!({ "scale": scale, "auto": auto }));
 }
 
-/// The main window is one fixed transparent stage that has to fit the widest
-/// notch card, so it grows with the zoom — otherwise the expanded AI panel at
-/// 150% would clip against its own frame. It is re-centred horizontally on
-/// the primary monitor, where `position_window` put it at boot.
+#[tauri::command]
+fn get_start_with_windows() -> bool {
+    autostart_enabled()
+}
+
+#[tauri::command]
+fn set_start_with_windows(app: AppHandle, enabled: bool) -> bool {
+    set_autostart(enabled);
+    let actual = autostart_enabled();
+    if let Some(tray) = app.try_state::<TrayMenu>() {
+        let _ = tray.start_with_windows.set_checked(actual);
+    }
+    let _ = app.emit("piko://autostart", actual);
+    actual
+}
+
+#[tauri::command]
+fn sync_tray_notch_size(app: AppHandle, scale: u32, auto: bool) {
+    let matched = NotchSize::from_scale_and_auto(scale, auto);
+    if let Some(tray) = app.try_state::<TrayMenu>() {
+        for (known, item) in &tray.sizes {
+            let _ = item.set_checked(matched == Some(*known));
+        }
+        if let Some(size) = matched {
+            *tray.current.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = size;
+            save_tray_config(&tray.config, size);
+        }
+    }
+    let clamped = scale.clamp(50, 150);
+    let zoom = if clamped > 100 { clamped as f64 / 100.0 } else { 1.0 };
+    fit_main_window(&app, zoom);
+}
+
 fn fit_main_window(app: &AppHandle, zoom: f64) {
     let Some(tray) = app.try_state::<TrayMenu>() else {
         return;
@@ -2633,9 +3041,6 @@ fn fit_main_window(app: &AppHandle, zoom: f64) {
     }
 }
 
-/// The menu the tray opens on either click. Left click shows it too — the
-/// panel behind it is one item away at the top, so nothing is lost and the
-/// icon behaves like every other tray icon on Windows.
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let config = app
         .path()
@@ -2720,7 +3125,6 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     )?;
 
     app.manage(TrayMenu {
-        minimal,
         start_with_windows,
         sizes: vec![
             (NotchSize::Auto, size_auto),
@@ -2763,9 +3167,11 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             }
             "start_with_windows" => {
                 set_autostart(!autostart_enabled());
+                let actual = autostart_enabled();
                 if let Some(tray) = app.try_state::<TrayMenu>() {
-                    let _ = tray.start_with_windows.set_checked(autostart_enabled());
+                    let _ = tray.start_with_windows.set_checked(actual);
                 }
+                let _ = app.emit("piko://autostart", actual);
             }
             "about" => {
                 if let Err(error) = show_settings_window(app) {
@@ -2787,53 +3193,16 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// The zoom the notch should render at, read from the tray's saved choice.
-/// Fitting the window happens here too: boot is the first moment the notch
-/// asks, and the frame is still the untouched one from tauri.conf.json.
-#[tauri::command]
-fn get_notch_zoom(app: AppHandle) -> f64 {
-    let zoom = app
-        .try_state::<TrayMenu>()
-        .and_then(|tray| tray.current.lock().ok().map(|size| size.zoom()))
-        .unwrap_or(1.0);
-    fit_main_window(&app, zoom);
-    zoom
-}
-
-/// Keeps the tray's "Minimal notch" tick in step with the notch itself, which
-/// is the only side that knows whether the bar is actually collapsed.
-#[tauri::command]
-fn tray_set_minimal(app: AppHandle, minimal: bool) {
-    if let Some(tray) = app.try_state::<TrayMenu>() {
-        let _ = tray.minimal.set_checked(minimal);
-    }
-}
-
-/// The settings panel is its own window, not a page inside the notch. It is
-/// built once, hidden, at startup and then reused: showing it again replays the
-/// blur-in instead of building a second webview.
 fn build_settings_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("settings.html".into()))
         .additional_browser_args(BROWSER_ARGS)
         .title("Piko Settings")
-        // The reference panel: 660x580, flush to the window edges. The page
-        // paints its own 12px rounded frame inside a transparent native window.
         .inner_size(660.0, 580.0)
-        // A Windows panel with one caption button: no resize, no maximise. The
-        // close button lives in the page, not in a native frame. Minimise stays
-        // enabled on purpose: Windows only minimises from the taskbar button
-        // when the window is minimizable, and that is the default click users
-        // expect on the taskbar.
         .resizable(false)
         .minimizable(true)
         .maximizable(false)
         .decorations(false)
         .transparent(true)
-        // The frame is drawn in CSS (soft shadow + 1px outline) so it matches
-        // the pane's rounded corners; a native one would be a square halo.
-        // The window stays opaque behind the page: Windows' system backdrop
-        // paints its own caption bar on a borderless webview and blurs nothing
-        // in the client area, so the material is built in CSS instead.
         .shadow(false)
         .center()
         .visible(false)
@@ -2842,14 +3211,13 @@ fn build_settings_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
 }
 
 fn reveal_settings_window(window: &WebviewWindow) -> tauri::Result<()> {
-    // Show first, then place and focus: a window shown after being minimised
-    // keeps its old spot otherwise, and every one of these used to swallow its
-    // error, so a refused show looked exactly like a dead gear.
+    let was_minimized = window.is_minimized().unwrap_or(false);
+    let already_visible = window.is_visible().unwrap_or(false);
     window.show()?;
     center_settings_window(window);
     let _ = window.unminimize();
     let _ = window.set_focus();
-    let _ = window.emit("settings://shown", ());
+    let _ = window.emit("settings://shown", was_minimized || already_visible);
     Ok(())
 }
 
@@ -2858,9 +3226,6 @@ fn show_settings_window(app: &AppHandle) -> tauri::Result<()> {
         Some(window) => window,
         None => build_settings_window(app)?,
     };
-    // A window built before WebView2 attached its controller can exist but
-    // never paint. Rebuilding once recovers that case instead of leaving the
-    // panel invisible for the rest of the session.
     if let Err(error) = reveal_settings_window(&window) {
         eprintln!("piko: settings window show failed: {error}");
         let _ = window.destroy();
@@ -2870,9 +3235,6 @@ fn show_settings_window(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// `.center()` in the builder is applied while the window is still hidden at
-/// startup, which on some setups parks it at the very top of the work area.
-/// Re-place it explicitly every time it is shown, on the monitor it lives on.
 fn center_settings_window(window: &tauri::WebviewWindow) {
     let monitor = window
         .current_monitor()
@@ -2891,11 +3253,6 @@ fn center_settings_window(window: &tauri::WebviewWindow) {
 
 #[tauri::command]
 fn open_settings_window(app: AppHandle) -> Result<(), String> {
-    // Window work belongs on the main thread. Building a webview from the IPC
-    // thread is what produced an empty grey Settings window: WebView2 only
-    // finishes attaching its controller while the main loop pumps messages.
-    // The result is sent back so the notch's .catch() gets the real reason
-    // instead of a silent no-op.
     let (tx, rx) = std::sync::mpsc::channel();
     let handle = app.clone();
     app.run_on_main_thread(move || {
@@ -2909,246 +3266,7 @@ fn open_settings_window(app: AppHandle) -> Result<(), String> {
     rx.recv().map_err(|error| error.to_string())?
 }
 
-/* ---------- desktop clock ---------- */
-
-// The Desktop Clock is its own transparent desktop window, like the aura. The
-// page owns its layout, materials and geometry (it reads the same prefs store
-// as Settings); Rust only builds the window, keeps it click-through when it is
-// not being edited, and answers the two questions a widget cannot answer from
-// inside a webview: is a fullscreen app in front, and is the editor still open.
-static CLOCK_EDITING: AtomicBool = AtomicBool::new(false);
-
-fn build_clock_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
-    let window = WebviewWindowBuilder::new(app, "clock", WebviewUrl::App("clock.html".into()))
-        .additional_browser_args(BROWSER_ARGS)
-        .title("Piko Desktop Clock")
-        // Medium preset until the page restores the saved size on boot.
-        .inner_size(500.0, 176.0)
-        .decorations(false)
-        .transparent(true)
-        .shadow(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .resizable(true)
-        .minimizable(false)
-        .maximizable(false)
-        .focused(false)
-        .visible(false)
-        .build()?;
-    // Click-through until the page has read its interaction preference: a
-    // half-built widget must never eat a click on the desktop.
-    let _ = window.set_ignore_cursor_events(true);
-    place_clock_default(&window);
-    Ok(window)
-}
-
-/// Parks a brand-new clock at the center of the active monitor's work area so
-/// the first frame appears centered. The page applies the saved alignment
-/// immediately afterwards.
-fn place_clock_default(window: &WebviewWindow) {
-    let Ok(hwnd) = window.hwnd() else { return };
-    let raw = HWND(hwnd.0 as *mut std::ffi::c_void);
-    let monitor = unsafe { MonitorFromWindow(raw, MONITOR_DEFAULTTONEAREST) };
-    if monitor.0.is_null() {
-        return;
-    }
-    let mut info = MONITORINFO {
-        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
-        return;
-    }
-    let Ok(scale) = window.scale_factor() else { return };
-    let scale = if scale > 0.0 { scale } else { 1.0 };
-    let Ok(size) = window.outer_size() else { return };
-    let area = info.rcWork;
-    let work_w = (area.right - area.left) as f64;
-    let work_h = (area.bottom - area.top) as f64;
-    let x = area.left as f64 + (work_w - size.width as f64) / 2.0;
-    let y = area.top as f64 + (work_h - size.height as f64) / 2.0;
-    let _ = window.set_position(tauri::LogicalPosition::new(x / scale, y / scale));
-}
-
-fn ensure_clock_window(app: &AppHandle) -> Option<WebviewWindow> {
-    if let Some(window) = app.get_webview_window("clock") {
-        return Some(window);
-    }
-    match build_clock_window(app) {
-        Ok(window) => Some(window),
-        Err(error) => {
-            eprintln!("piko: desktop clock window unavailable: {error}");
-            None
-        }
-    }
-}
-
-/// Brings the widget up. `edit` unlocks the pointer and shows Piko's handles;
-/// otherwise the page restores click-through from the user's preference.
-#[tauri::command]
-fn desktop_clock_open(app: AppHandle, edit: Option<bool>) -> Result<(), String> {
-    let editing = edit.unwrap_or(false);
-    CLOCK_EDITING.store(editing, Ordering::Relaxed);
-    let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
-    let handle = app.clone();
-    app.run_on_main_thread(move || {
-        let result = (|| -> Result<(), String> {
-            let window = ensure_clock_window(&handle).ok_or("desktop clock window unavailable")?;
-            window.show().map_err(|error| error.to_string())?;
-            window
-                .set_ignore_cursor_events(!editing)
-                .map_err(|error| error.to_string())?;
-            // Editing has to reach a page that may still be loading, so it is
-            // also readable through `desktop_clock_editing`.
-            let _ = window.emit("piko://clock-edit", editing);
-            if editing {
-                let _ = window.set_focus();
-            }
-            Ok(())
-        })();
-        if let Err(error) = &result {
-            eprintln!("piko: desktop clock open failed: {error}");
-        }
-        let _ = tx.send(result);
-    })
-    .map_err(|error| error.to_string())?;
-    rx.recv().map_err(|error| error.to_string())?
-}
-
-#[tauri::command]
-fn desktop_clock_edit(app: AppHandle) -> Result<(), String> {
-    desktop_clock_open(app, Some(true))
-}
-
-#[tauri::command]
-fn desktop_clock_close(app: AppHandle) -> Result<(), String> {
-    CLOCK_EDITING.store(false, Ordering::Relaxed);
-    let (tx, rx) = std::sync::mpsc::channel::<()>();
-    let handle = app.clone();
-    app.run_on_main_thread(move || {
-        if let Some(window) = handle.get_webview_window("clock") {
-            // Hidden, never destroyed: the webview stays attached, so turning
-            // the widget back on never has to build one from an IPC call. The
-            // page parks its glass capture the moment the pref flips.
-            let _ = window.hide();
-        }
-        let _ = tx.send(());
-    })
-    .map_err(|error| error.to_string())?;
-    let _ = rx.recv();
-    Ok(())
-}
-
-#[tauri::command]
-fn desktop_clock_editing() -> bool {
-    CLOCK_EDITING.load(Ordering::Relaxed)
-}
-
-#[tauri::command]
-fn desktop_clock_set_editing(editing: bool) -> bool {
-    CLOCK_EDITING.store(editing, Ordering::Relaxed);
-    editing
-}
-
-/// True while one of Piko's own windows is in front. Used only when the user
-/// turns off "show in background": the clock then behaves like a preview of
-/// the app instead of a permanent desktop fixture.
-#[tauri::command]
-fn clock_app_active() -> bool {
-    unsafe {
-        let foreground = GetForegroundWindow();
-        if foreground.0.is_null() {
-            return false;
-        }
-        let mut pid = 0u32;
-        let _ = GetWindowThreadProcessId(foreground, Some(&mut pid));
-        pid != 0 && pid == GetCurrentProcessId()
-    }
-}
-
-/// True while the pointer is inside the widget's own rectangle.
-///
-/// A click-through window receives no pointer events at all, so a webview cannot
-/// tell that the cursor is resting on it. The page polls this instead and drops
-/// click-through for as long as the pointer stays on the plate, which is what
-/// lets a hover reveal the handles while the desktop underneath keeps its
-/// clicks everywhere else.
-#[tauri::command]
-fn clock_cursor_over(window: WebviewWindow) -> bool {
-    let Ok(hwnd) = window.hwnd() else { return false };
-    let mut cursor = POINT::default();
-    if unsafe { GetCursorPos(&mut cursor) }.is_err() {
-        return false;
-    }
-    let mut rect = RECT::default();
-    if unsafe { GetWindowRect(HWND(hwnd.0 as *mut std::ffi::c_void), &mut rect) }.is_err() {
-        return false;
-    }
-    cursor.x >= rect.left && cursor.x < rect.right && cursor.y >= rect.top && cursor.y < rect.bottom
-}
-
-/// True when the foreground window is a fullscreen app on the clock's own
-/// monitor and belongs to another process. The clock hides itself for the
-/// duration, which is what keeps it out of a video or a game without turning
-/// the widget off. A fullscreen game on another display never hides it — the
-/// widget lives on the desktop the user put it on.
-#[tauri::command]
-fn clock_fullscreen_active(window: WebviewWindow) -> bool {
-    let Ok(hwnd) = window.hwnd() else { return false };
-    let clock = HWND(hwnd.0 as *mut std::ffi::c_void);
-    unsafe {
-        let foreground = GetForegroundWindow();
-        if foreground.0.is_null() {
-            return false;
-        }
-        if !same_monitor(foreground, clock) {
-            return false;
-        }
-        if foreground == GetDesktopWindow() || foreground == GetShellWindow() {
-            return false;
-        }
-        if !IsWindowVisible(foreground).as_bool() {
-            return false;
-        }
-        let mut pid = 0u32;
-        let _ = GetWindowThreadProcessId(foreground, Some(&mut pid));
-        if pid == 0 || pid == GetCurrentProcessId() {
-            return false;
-        }
-        let mut rect = RECT::default();
-        if GetWindowRect(foreground, &mut rect).is_err() {
-            return false;
-        }
-        let Some(monitor) = monitor_rect(foreground) else {
-            return false;
-        };
-        // Borderless fullscreen covers the monitor exactly; a maximised window
-        // still leaves the taskbar out, so it never matches.
-        rect.left <= monitor.left
-            && rect.top <= monitor.top
-            && rect.right >= monitor.right
-            && rect.bottom >= monitor.bottom
-    }
-}
-
-// Text handed from the ask box to the Translate window. It is parked here so
-// a window that is still loading its page cannot miss the hand-off.
-static TRANSLATE_SEED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
-
-#[tauri::command]
-fn translate_seed() -> String {
-    TRANSLATE_SEED
-        .lock()
-        .map(|text| text.clone())
-        .unwrap_or_default()
-}
-
-#[tauri::command]
-fn open_translate_window(app: AppHandle, text: Option<String>) -> Result<(), String> {
-    show_translate_window(&app, text.unwrap_or_default()).map_err(|error| error.to_string())
-}
-
-/* ---------- Ctrl+Alt+T: offline OCR ---------- */
+/* offline OCR */
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -3160,17 +3278,10 @@ struct OcrFrame {
 
 static OCR_FRAME: std::sync::Mutex<Option<OcrFrame>> = std::sync::Mutex::new(None);
 
-/// One capture at a time: a Ctrl+Alt+T that lands while the previous press is
-/// still freezing the screen would run two sessions over the same windows.
 static OCR_BEGIN: AtomicBool = AtomicBool::new(false);
 
-/// Bumped when a session starts and again when it ends, so a watchdog armed
-/// for an old session can tell it is no longer the one it is holding.
 static OCR_SESSION: AtomicU64 = AtomicU64::new(0);
 
-/// One recorded accelerator: the modifiers that must be held and the virtual
-/// key that has to be down with them. Both global shortcuts go through this, so
-/// Settings can store any combination instead of a fixed list of presets.
 #[derive(Clone, Copy)]
 struct Accel {
     ctrl: bool,
@@ -3181,7 +3292,6 @@ struct Accel {
 }
 
 impl Accel {
-    /// Nothing is watched until the notch pushes its preferences.
     const NONE: Accel = Accel {
         ctrl: false,
         alt: false,
@@ -3190,8 +3300,6 @@ impl Accel {
         vk: 0,
     };
 
-    /// `ctrl+alt+a`, the format `src/hotkeys.ts` writes. Also accepts the old
-    /// dash-joined presets, so an upgraded build keeps the shortcut it had.
     fn parse(value: &str) -> Accel {
         let raw = value.trim().to_ascii_lowercase();
         let separator = if raw.contains('+') { '+' } else { '-' };
@@ -3208,8 +3316,6 @@ impl Accel {
         accel
     }
 
-    /// True while every modifier matches exactly (an extra one means the user
-    /// pressed something else) and the key itself is held down.
     fn down(&self, ctrl: bool, alt: bool, shift: bool, win: bool) -> bool {
         self.vk != 0
             && self.ctrl == ctrl
@@ -3268,9 +3374,6 @@ fn vk_for(key: &str) -> Option<i32> {
     None
 }
 
-/// What the poller watches for "Ask Piko" and for the desktop agent. The notch
-/// pushes both on boot and on every preference change, so a new combination
-/// takes effect without a restart.
 static AI_HOTKEY: Mutex<Accel> = Mutex::new(Accel::NONE);
 static AGENT_HOTKEY: Mutex<Accel> = Mutex::new(Accel::NONE);
 static AI_ENABLED: AtomicBool = AtomicBool::new(true);
@@ -3293,10 +3396,6 @@ fn watched_hotkey(slot: &Mutex<Accel>) -> Accel {
     }
 }
 
-/// The one exit every OCR path shares: drop the overlay, bring the notch back.
-/// Extracted so no error branch can forget half of it and leave the shell
-/// hidden behind a frozen screen — which is what made the tool look like it
-/// froze and then never worked a second time.
 fn restore_shell(app: &AppHandle) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
@@ -3307,8 +3406,6 @@ fn restore_shell(app: &AppHandle) {
             let _ = main_window.show();
             let _ = main_window.set_focus();
         }
-        // A failed capture still has to give the aura back: it was hidden for
-        // the snapshot and no agent event may arrive to bring it up again.
         if let Some(aura) = handle.get_webview_window("aura") {
             if let Some(state) = aura_payload() {
                 if state
@@ -3317,9 +3414,6 @@ fn restore_shell(app: &AppHandle) {
                     .unwrap_or(false)
                 {
                     let _ = aura.show();
-                    // Showing resets the raw style bits, exactly as it does in
-                    // apply_agent_aura, so put the no-focus and click-through
-                    // bits back before the glow is visible again.
                     style_aura_window(&aura);
                     let _ = aura.set_ignore_cursor_events(true);
                     let _ = aura.emit("piko://aura", state);
@@ -3332,10 +3426,6 @@ fn restore_shell(app: &AppHandle) {
     });
 }
 
-/// Lift a window to the top of the always-on-top band without handing it the
-/// keyboard focus. The OCR overlay has to keep focus for Esc and the drag, but
-/// the notch still has to draw above it — `HWND_TOPMOST` with `SWP_NOACTIVATE`
-/// does both in one call, with no flicker and no focus change.
 fn raise_without_focus(window: &WebviewWindow) {
     let Ok(hwnd) = window.hwnd() else {
         return;
@@ -3371,12 +3461,7 @@ fn build_ocr_window(app: &AppHandle, width: u32, height: u32, x: i32, y: i32, fa
         .build()
 }
 
-/// Freeze the screen and put the selection overlay on top of it. Called by the
-/// Ctrl+Alt+T hotkey and by the command of the same name.
 async fn begin_ocr(app: &AppHandle) -> Result<(), String> {
-    // A second press while the first is still freezing would run two sessions
-    // over the same windows. The press that loses simply returns; the one
-    // already in flight brings the overlay up on its own.
     if OCR_BEGIN.swap(true, Ordering::SeqCst) {
         return Ok(());
     }
@@ -3386,9 +3471,6 @@ async fn begin_ocr(app: &AppHandle) -> Result<(), String> {
 }
 
 async fn begin_ocr_inner(app: &AppHandle) -> Result<(), String> {
-    // 1. Hide the overlay and the notch just long enough for the capture, so
-    //    the frozen frame never contains a ghost of Piko. Both come back in
-    //    step 5 — the notch stays on screen for the whole session.
     let handle_hide = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(ocr_win) = handle_hide.get_webview_window("ocr") {
@@ -3397,22 +3479,18 @@ async fn begin_ocr_inner(app: &AppHandle) -> Result<(), String> {
         if let Some(main_win) = handle_hide.get_webview_window("main") {
             let _ = main_win.hide();
         }
-        // A screen-wide glow would be frozen into the OCR snapshot.
         if let Some(aura) = handle_hide.get_webview_window("aura") {
             let _ = aura.hide();
         }
     });
 
-    // 2. Discard previous frozen frame from memory
     ocr::forget();
     if let Ok(mut slot) = OCR_FRAME.lock() {
         *slot = None;
     }
 
-    // 3. Give Windows DWM compositor 80ms to clear the notch from the screen
     tokio::time::sleep(std::time::Duration::from_millis(80)).await;
 
-    // 4. Capture a fresh snapshot of the clean screen off the UI thread
     let (data, width, height) = match tauri::async_runtime::spawn_blocking(ocr::capture_screen).await {
         Ok(Ok(res)) => res,
         Ok(Err(e)) => {
@@ -3445,15 +3523,10 @@ async fn begin_ocr_inner(app: &AppHandle) -> Result<(), String> {
 
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
-        // The notch only stays hidden for the capture itself. The frame is now
-        // in memory, so it comes straight back and — from here until the
-        // session ends — sits on top of the frozen screen. Hiding it for the
-        // whole read is what made Piko disappear during OCR.
         if let Some(main_window) = handle.get_webview_window("main") {
             let _ = main_window.show();
             let _ = main_window.set_always_on_top(true);
         }
-        // Bring the aura back after the frame is safely in memory.
         if let Some(aura) = handle.get_webview_window("aura") {
             if let Some(state) = aura_payload() {
                 if state
@@ -3462,9 +3535,6 @@ async fn begin_ocr_inner(app: &AppHandle) -> Result<(), String> {
                     .unwrap_or(false)
                 {
                     let _ = aura.show();
-                    // Showing resets the raw style bits, exactly as it does in
-                    // apply_agent_aura, so put the no-focus and click-through
-                    // bits back before the glow is visible again.
                     style_aura_window(&aura);
                     let _ = aura.set_ignore_cursor_events(true);
                     let _ = aura.emit("piko://aura", state);
@@ -3494,27 +3564,17 @@ async fn begin_ocr_inner(app: &AppHandle) -> Result<(), String> {
                 }
                 Err(error) => {
                     eprintln!("piko: build ocr window failed: {error}");
-                    // No overlay to read in: hand the keyboard back to the
-                    // notch so the app is not left without focus.
                     if let Some(main_window) = handle.get_webview_window("main") {
                         let _ = main_window.set_focus();
                     }
                 }
             }
         }
-        // Showing and focusing the overlay raises it into the always-on-top
-        // band, which would put it over the notch. Lift the notch back above —
-        // silently, so the overlay keeps the keyboard.
         if let Some(main_window) = handle.get_webview_window("main") {
             raise_without_focus(&main_window);
         }
     });
 
-    // Session watchdog. Every normal ending — a read, a cancel — bumps the
-    // session id, so this only ever fires when nothing ended it: a dead
-    // overlay webview would otherwise leave the frozen screen with no key left
-    // to press. Three minutes is far past any real selection, so it can only
-    // ever catch an abandoned or broken session.
     let session = OCR_SESSION.fetch_add(1, Ordering::SeqCst) + 1;
     let watch = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -3526,12 +3586,6 @@ async fn begin_ocr_inner(app: &AppHandle) -> Result<(), String> {
         }
     });
 
-    // Keep the notch on top for as long as the session lasts. A click on the
-    // overlay activates it, and Windows raises the active window above the
-    // other always-on-top windows — which would slide the frozen screen over
-    // the notch mid-drag. Re-lifting the notch every tick is silent (no focus,
-    // no move, no size), so the overlay keeps the keyboard while the notch
-    // stays visible for the whole read.
     let keeper = app.clone();
     tauri::async_runtime::spawn(async move {
         loop {
@@ -3551,11 +3605,6 @@ async fn begin_ocr_inner(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// A press on the overlay activates that window, and Windows lifts the active
-/// window above every other always-on-top one — which slides the frozen screen
-/// over the notch for one tick of the keeper loop, exactly when a drag starts.
-/// The overlay asks for the bar back on the press, so the instruction is never
-/// hidden by the selection it belongs to.
 #[tauri::command]
 fn ocr_raise_notch(app: AppHandle) {
     if let Some(main_window) = app.get_webview_window("main") {
@@ -3577,8 +3626,6 @@ fn ocr_frame() -> Result<OcrFrame, String> {
         .ok_or_else(|| "OCR frame unavailable.".to_string())
 }
 
-/// The read itself, without touching any window: crop, recognise, copy. Kept
-/// apart so `ocr_run` stays the single place that ends the session.
 async fn run_ocr_selection(
     x: f64,
     y: f64,
@@ -3587,18 +3634,12 @@ async fn run_ocr_selection(
     factor: f64,
 ) -> Result<String, String> {
     let crop = ocr::crop(x, y, width, height, factor)?;
-    // The OCR engine blocks and needs its own COM apartment, so it runs off
-    // the UI thread. read_text carries its own deadline, so this await always
-    // comes back — a promise that never settled here is what used to leave the
-    // overlay on "Reading text…" with the shell still hidden behind it.
     let text = tauri::async_runtime::spawn_blocking(move || ocr::read_text(crop))
         .await
         .map_err(|error| error.to_string())??;
     if text.trim().is_empty() {
         return Err("No text could be read in that area.".into());
     }
-    // Copy first, then let the overlay confirm: the clipboard watcher also
-    // drops the text into Piko's history on its next poll.
     if let Ok(mut board) = arboard::Clipboard::new() {
         let _ = board.set_text(text.clone());
     }
@@ -3615,14 +3656,7 @@ async fn ocr_run(
     factor: f64,
 ) -> Result<String, String> {
     let outcome = run_ocr_selection(x, y, width, height, factor).await;
-    // A failed read is left to the overlay: it shows why, then calls
-    // ocr_cancel itself — which ends the session. A successful one ends it
-    // right here, watchdog included, so nothing can reopen the shell later.
     if let Ok(text) = &outcome {
-        // The overlay fades itself out before it asks to be hidden (see
-        // `closeOverlay` in ocr.ts): a short copy confirmation, then a ~200ms
-        // dissolve. Hiding the window any sooner would cut that animation and
-        // the close would snap, so the shell waits it out before returning.
         let _ = app.emit("piko://ocr-done", serde_json::json!({ "text": text }));
         tokio::time::sleep(Duration::from_millis(480)).await;
         OCR_SESSION.fetch_add(1, Ordering::SeqCst);
@@ -3637,84 +3671,20 @@ fn ocr_cancel(app: AppHandle) {
     if let Some(mut slot) = OCR_FRAME.lock().ok() {
         *slot = None;
     }
-    // Cancelling ends the session exactly like a successful read does.
     OCR_SESSION.fetch_add(1, Ordering::SeqCst);
     restore_shell(&app);
     let _ = app.emit("piko://ocr-cancelled", ());
 }
 
 #[tauri::command]
-async fn screen_agent_snapshot(
-    app: AppHandle,
-    hide_notch: Option<bool>,
-) -> Result<screen_agent::ScreenSnapshot, String> {
-    let should_hide = hide_notch.unwrap_or(false);
-
-    // Keep the notch out of the agent's screenshot without hiding the window.
-    // Hiding it moved focus to another app and made "close on blur" collapse
-    // the AI panel, which removed the progress and permission card mid-run.
-    // WDA_EXCLUDEFROMCAPTURE leaves the window visible and focused while the
-    // capture API sees straight through it, exactly as the aura window works.
-    if should_hide {
-        if let Some(main) = app.get_webview_window("main") {
-            set_capture_excluded(&main, true);
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
-    }
-
-    let factor = match app.primary_monitor().ok().flatten() {
-        Some(m) => m.scale_factor(),
-        None => 1.0,
-    };
-
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        screen_agent::capture_screen_snapshot(factor)
-    })
-    .await;
-
-    if should_hide {
-        if let Some(main) = app.get_webview_window("main") {
-            // Back to excluded, not to capturable: the notch has no capture
-            // switch any more, and leaving it at 0x0 here was what let the
-            // window quietly reappear in screenshots.
-            set_capture_excluded(&main, true);
-        }
-    }
-
-    match result {
-        Ok(res) => res,
-        Err(e) => Err(e.to_string()),
-    }
-}
-
-#[tauri::command]
 fn glass_layer_set_visible(window: WebviewWindow, visible: bool) -> Result<(), String> {
+    set_capture_excluded(&window, false);
     if let Ok(hwnd) = window.hwnd() {
         glass::set_visible(hwnd.0 as isize, visible);
     }
     Ok(())
 }
 
-#[tauri::command]
-fn glass_layer_set_capturable(window: WebviewWindow, capturable: bool) -> Result<(), String> {
-    if let Ok(hwnd) = window.hwnd() {
-        glass::set_capturable(hwnd.0 as isize, capturable);
-    }
-    Ok(())
-}
-
-#[tauri::command]
-fn glass_layer_set_below_only(window: WebviewWindow, below_only: bool) -> Result<(), String> {
-    if let Ok(hwnd) = window.hwnd() {
-        glass::set_below_only(hwnd.0 as isize, below_only);
-    }
-    Ok(())
-}
-
-/// Newest desktop frame behind the notch, as `[seq:u32][w:u32][h:u32][rgba…]`.
-///
-/// Returns immediately with whatever the capture thread has, or empty if
-/// `last_seq` already matches. Never blocks.
 #[tauri::command]
 fn glass_init_shared(window: WebviewWindow) -> Result<bool, String> {
     let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
@@ -3757,8 +3727,6 @@ fn glass_init_shared(window: WebviewWindow) -> Result<bool, String> {
                     )
                     .map_err(|e| format!("PostSharedBufferToScript: {e}"))?;
                     glass::set_shared_buffer(hwnd, ptr, glass::SHARED_BUFFER_SIZE);
-                    // Keep the shared buffer alive for the lifetime of the app so the
-                    // capture thread can write into its mapped pages lock-free.
                     std::mem::forget(shared_buf);
                 }
                 Ok(())
@@ -3800,66 +3768,6 @@ async fn glass_frame(
     };
     tauri::ipc::Response::new(frame.payload.clone())
 }
-
-#[tauri::command]
-async fn screen_agent_click(
-    x: i32,
-    y: i32,
-    button: Option<String>,
-    double_click: Option<bool>,
-) -> Result<(), String> {
-    screen_agent::reset_cancel();
-    tauri::async_runtime::spawn_blocking(move || {
-        screen_agent::mouse_click(
-            x,
-            y,
-            &button.unwrap_or_else(|| "left".into()),
-            double_click.unwrap_or(false),
-        )
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-async fn screen_agent_type(text: String) -> Result<(), String> {
-    screen_agent::reset_cancel();
-    tauri::async_runtime::spawn_blocking(move || {
-        screen_agent::type_text(&text)
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-async fn screen_agent_key(key: String) -> Result<(), String> {
-    screen_agent::reset_cancel();
-    tauri::async_runtime::spawn_blocking(move || {
-        screen_agent::press_key(&key)
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-async fn screen_agent_scroll(delta: i32) -> Result<(), String> {
-    screen_agent::reset_cancel();
-    tauri::async_runtime::spawn_blocking(move || {
-        screen_agent::mouse_scroll(delta)
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-fn screen_agent_cancel() {
-    screen_agent::request_cancel();
-}
-
-/* The accessibility path. agent-desktop is an optional dependency: the agent
-   asks whether it is installed, reads the focused window's tree instead of a
-   screenshot, and acts on refs. When it is missing the screenshot loop runs as
-   before, so nothing here is required for the desktop agent to work. */
 
 #[tauri::command]
 async fn agent_desktop_available() -> bool {
@@ -3904,9 +3812,6 @@ fn agent_desktop_reset_target() {
     agent_desktop::reset_target();
 }
 
-/// The primary monitor's rectangle and scale, so the renderer can normalise
-/// element bounds (physical pixels) into the 0..1 coordinates the aura cursor
-/// and the notch mini-map use.
 #[tauri::command]
 fn agent_desktop_monitor(app: AppHandle) -> serde_json::Value {
     let (x, y, width, height, scale) = app
@@ -3970,9 +3875,6 @@ async fn agent_desktop_action(
         .map_err(|e| e.to_string())?
 }
 
-/// Where an addressed element sits on the primary monitor, in the normalised
-/// form the aura cursor expects. Used only to present the action; a failure is
-/// ignored by the caller.
 #[tauri::command]
 async fn agent_desktop_bounds(
     app: AppHandle,
@@ -4022,94 +3924,13 @@ async fn diagnose_network() -> Result<system_diag::NetworkReport, String> {
     Ok(system_diag::inspect_network().await)
 }
 
-/// Ctrl+Alt+T is registered on its own thread with a message loop: without a
-/// loop the hotkey has nowhere to be delivered.
-#[allow(dead_code)]
-fn start_ocr_hotkey(app: AppHandle) {
-    thread::spawn(move || unsafe {
-        use windows::Win32::UI::Input::KeyboardAndMouse::{
-            RegisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
-        };
-        use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, WM_HOTKEY};
-        const OCR_HOTKEY_ID: i32 = 0x0C0A;
-        if RegisterHotKey(
-            None,
-            OCR_HOTKEY_ID,
-            MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
-            'T' as u32,
-        )
-        .is_err()
-        {
-            eprintln!("piko: Ctrl+Alt+T is already taken by another app");
-            return;
-        }
-        let mut message = MSG::default();
-        while GetMessageW(&mut message, None, 0, 0).as_bool() {
-            if message.message == WM_HOTKEY && message.wParam.0 as i32 == OCR_HOTKEY_ID {
-                let handle = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    if let Err(error) = begin_ocr(&handle).await {
-                        eprintln!("piko: ocr: {error}");
-                    }
-                });
-            }
-        }
-    });
-}
-
-/// The translate panel: two panes, own window, next to the notch. Built on
-/// first use and then reused, like Settings.
-fn build_translate_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
-    WebviewWindowBuilder::new(app, "translate", WebviewUrl::App("translate.html".into()))
-        .additional_browser_args(BROWSER_ARGS)
-        .title("Piko Translate")
-        .inner_size(760.0, 340.0)
-        .min_inner_size(620.0, 300.0)
-        .resizable(true)
-        .minimizable(false)
-        .maximizable(false)
-        .decorations(false)
-        .transparent(true)
-        .shadow(false)
-        .always_on_top(true)
-        .center()
-        .visible(false)
-        .build()
-}
-
-fn show_translate_window(app: &AppHandle, text: String) -> tauri::Result<()> {
-    let handle = app.clone();
-    app.run_on_main_thread(move || {
-        let window = match handle.get_webview_window("translate") {
-            Some(window) => window,
-            None => match build_translate_window(&handle) {
-                Ok(w) => w,
-                Err(e) => {
-                    eprintln!("piko: build translate window failed: {e}");
-                    return;
-                }
-            },
-        };
-        if let Ok(mut seed) = TRANSLATE_SEED.lock() {
-            *seed = text.clone();
-        }
-        let _ = window.show();
-        center_settings_window(&window);
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-        let _ = window.emit("translate://seed", text);
-    })
-}
-
 fn setup_drag_drop(
     app: AppHandle,
     window: &tauri::WebviewWindow,
     shelf: Arc<ShelfStore>,
     ui: Arc<UiState>,
 ) {
-    // The glow follows the cursor, so the position events are throttled. 48ms
-    // is ~20 updates a second: plenty for a 260ms CSS fade, and far less IPC
-    // than the old one-event-per-pixel stream that competed with the drag.
+
     let last_over = std::cell::Cell::new(Instant::now() - Duration::from_millis(80));
     window.on_window_event(move |event| {
         let WindowEvent::DragDrop(drag) = event else {
@@ -4170,11 +3991,6 @@ fn setup_drag_drop(
     });
 }
 
-/// The window class is a far better browser fingerprint than the exe name:
-/// every Chromium shell (Chrome, Edge, Brave, Opera, Vivaldi, Arc, Chromium
-/// itself, and Electron apps) uses `Chrome_WidgetWin_*`, and Firefox uses
-/// `MozillaWindowClass`. Canary, Beta and portable builds keep the same class
-/// even when their exe name is not in any whitelist.
 fn window_class(hwnd: HWND) -> Option<String> {
     let mut buf = [0u16; 256];
     let len = unsafe { GetClassNameW(hwnd, &mut buf) };
@@ -4214,9 +4030,6 @@ fn get_window_exe_name(hwnd: HWND) -> Option<String> {
     None
 }
 
-/// The monitor a window currently lives on, in virtual-screen coordinates.
-/// `GetWindowRect` is relative to that virtual screen, so every comparison
-/// below has to be made against the monitor's own rect — not against 0,0.
 fn monitor_rect(hwnd: HWND) -> Option<RECT> {
     let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
     if monitor.0.is_null() {
@@ -4233,23 +4046,16 @@ fn monitor_rect(hwnd: HWND) -> Option<RECT> {
     }
 }
 
-/// Piko only reacts to apps on the monitor it sits on: a game on a second
-/// screen must not shrink the notch on the primary.
 fn same_monitor(a: HWND, b: HWND) -> bool {
     let ma = unsafe { MonitorFromWindow(a, MONITOR_DEFAULTTONEAREST) };
     let mb = unsafe { MonitorFromWindow(b, MONITOR_DEFAULTTONEAREST) };
     !ma.0.is_null() && ma.0 == mb.0
 }
 
-/// UI Automation state reused across polls. Creating the automation object and
-/// the property condition per call is pure overhead, and the tab strip of a
-/// given window changes far more slowly than the 150 ms poll.
 struct UiaCache {
     automation: Option<IUIAutomation>,
     item_condition: Option<IUIAutomationCondition>,
-    /// The window the cached tab strip belongs to.
     hwnd: isize,
-    /// `None` is a real answer: this window exposes no tab strip.
     tab: Option<IUIAutomationElement>,
     scanned_at: Option<Instant>,
 }
@@ -4264,17 +4070,6 @@ thread_local! {
     });
 }
 
-/// Screen rectangles of the browser's real tab buttons, read through UI
-/// Automation. Chrome, Edge, Brave, Opera, Vivaldi, Arc and Firefox all expose
-/// their tab strip as a Tab control with one TabItem child per tab.
-///
-/// `None` means "no tab information" — a fullscreen window (no strip), a
-/// browser that keeps accessibility off, or UIA refusing to answer. Callers
-/// must treat that as "do not shrink on a guess".
-///
-/// A full descendant scan costs 40–90 ms, which is far too much for a 150 ms
-/// poll, so the Tab control itself is cached per window: after the first hit
-/// every later call only reads its children (a few hundred microseconds).
 fn browser_tab_rects(hwnd: HWND) -> Option<Vec<RECT>> {
     UIA_CACHE.with(|cell| unsafe {
         let mut cache = cell.borrow_mut();
@@ -4283,8 +4078,6 @@ fn browser_tab_rects(hwnd: HWND) -> Option<Vec<RECT>> {
             cache.automation =
                 CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok();
         }
-        // COM interfaces clone by refcount, so this copies a pointer instead of
-        // holding the cache borrow while the walk below runs.
         let automation = cache.automation.clone()?;
 
         if cache.item_condition.is_none() {
@@ -4310,7 +4103,6 @@ fn browser_tab_rects(hwnd: HWND) -> Option<Vec<RECT>> {
 
         if same_window && fresh {
             match cache.tab.clone() {
-                // Still the same tab strip: only its children moved.
                 Some(tab) => {
                     if let Some(rects) = tab_item_rects(&tab, &item_condition) {
                         if strip_offset(&rects, &window).is_some() {
@@ -4318,7 +4110,6 @@ fn browser_tab_rects(hwnd: HWND) -> Option<Vec<RECT>> {
                         }
                     }
                 }
-                // Remembered as "no tab strip": skip the expensive rescan.
                 None => return None,
             }
         }
@@ -4333,14 +4124,6 @@ fn browser_tab_rects(hwnd: HWND) -> Option<Vec<RECT>> {
         let tabs = root.FindAll(TreeScope_Descendants, &tab_condition).ok()?;
         let tab_count = tabs.Length().unwrap_or(0);
 
-        // A window exposes several Tab controls: the real tab strip, plus the
-        // ones a page draws for itself (a site's own tablist, a sidebar, an
-        // editor pane). Reading the first one that answered returned whichever
-        // happened to be first in the tree — that is what made the tab list
-        // alternate between 12 and 2 entries on the same window, and with it
-        // the notch's auto-minimize flickered on and off. Only the strip that
-        // hugs the window's top edge is a browser tab strip, so every candidate
-        // is measured and the one closest to that edge wins.
         let mut best: Option<(IUIAutomationElement, Vec<RECT>)> = None;
         let mut best_offset = i32::MAX;
         for index in 0..tab_count {
@@ -4374,9 +4157,6 @@ fn browser_tab_rects(hwnd: HWND) -> Option<Vec<RECT>> {
     })
 }
 
-/// How far a Tab control's items sit below the window's top edge, if they form
-/// a real tab strip. Anything lower than a browser's own strip is a page's
-/// tablist or a sidebar and is not the notch's business.
 fn strip_offset(items: &[RECT], window: &RECT) -> Option<i32> {
     let top = items.iter().map(|rect| rect.top).min()?;
     let offset = top - window.top;
@@ -4408,19 +4188,10 @@ unsafe fn tab_item_rects(
     }
 }
 
-/// One tab button against the notch, including the "is this really a browser
-/// tab" filters. Split out from `browser_tab_hits` so the geometry can be
-/// tested without a live browser window.
 fn tab_hit(tab: &RECT, window: &RECT, notch: &RECT) -> bool {
-    // Every Electron app — VS Code, Slack, Discord, Kiro — is also a
-    // `Chrome_WidgetWin_1` window full of TabItems, but its tabs are editor
-    // tabs that start below a title bar. A real browser tab strip hugs the top
-    // edge of the window, so anything lower is not a browser tab.
     if tab.top - window.top > 24 || tab.bottom - tab.top > 56 {
         return false;
     }
-    // Tabs sit 1–2px apart and a 4px edge graze is not a real overlap, so both
-    // axes need a few pixels of contact before the notch shrinks.
     let padded = RECT {
         left: tab.left - 2,
         top: tab.top,
@@ -4432,16 +4203,6 @@ fn tab_hit(tab: &RECT, window: &RECT, notch: &RECT) -> bool {
     overlap_w >= 6 && overlap_h >= 6
 }
 
-/// The window that is actually drawn underneath the notch.
-///
-/// The foreground window is not that window: Piko floats on top, and the user
-/// often leaves a maximized browser behind it while another app — an editor, a
-/// terminal — holds the focus. Probing only the foreground window is why a
-/// notch sitting squarely on a browser's tab strip refused to shrink: the
-/// browser was never the window being asked about.
-///
-/// `EnumWindows` walks top-level windows in z-order, so the first visible
-/// window whose rectangle covers the notch's centre is the one on screen there.
 struct UnderNotchProbe {
     centre: POINT,
     skip: HWND,
@@ -4451,8 +4212,6 @@ struct UnderNotchProbe {
 
 unsafe extern "system" fn under_notch_probe(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let probe = &mut *(lparam.0 as *mut UnderNotchProbe);
-    // Our own windows are topmost and cover the point; they are never the
-    // answer to "what is behind the notch".
     if hwnd == probe.skip || hwnd == GetDesktopWindow() || hwnd == GetShellWindow() {
         return BOOL(1);
     }
@@ -4482,9 +4241,6 @@ unsafe extern "system" fn under_notch_probe(hwnd: HWND, lparam: LPARAM) -> BOOL 
     BOOL(1)
 }
 
-/// A window on another virtual desktop keeps its geometry but is not drawn;
-/// without this test the notch would shrink for a browser the user is not
-/// even looking at.
 fn is_cloaked(hwnd: HWND) -> bool {
     let mut cloaked = 0u32;
     let result = unsafe {
@@ -4555,11 +4311,6 @@ fn check_auto_minimize_inner(piko_hwnd: Option<isize>, notch: RECT, fg: HWND) ->
         return false;
     };
 
-    // 1. Productivity apps never shrink the notch, even when their window is
-    // fullscreen. This must come before the browser branch: VS Code, Slack and
-    // Discord are Electron apps built on `Chrome_WidgetWin_1`, so the browser
-    // class test below would otherwise hand them to the tab-strip reader and
-    // let an editor tab sitting under the notch collapse it.
     let is_work_app = matches!(
         exe.as_str(),
         "explorer.exe"
@@ -4580,20 +4331,6 @@ fn check_auto_minimize_inner(piko_hwnd: Option<isize>, notch: RECT, fg: HWND) ->
         return false;
     }
 
-    // 2. Browsers shrink the notch only when it really covers a tab. A
-    // maximized browser keeps its tab strip along the top edge, but the notch
-    // sits in the empty tail of that strip on a wide screen, so the old
-    // "window touches the top and overlaps horizontally" test fired all the
-    // time. The real tab rectangles come from UI Automation; when they are not
-    // available (fullscreen, accessibility off) the notch stays put.
-    //
-    // The window asked about is the one drawn underneath the notch, not the
-    // focused one: Piko floats above a browser the user is no longer typing
-    // in, and that browser is the surface the notch visually covers.
-    //
-    // The exe list is only a first pass: the window class catches every other
-    // Chromium build (Canary, Beta, Chromium, Electron) and Firefox forks, so a
-    // browser that is not named here still cannot collapse the notch on a guess.
     let under = window_under_notch(piko_hwnd, notch).unwrap_or(fg);
     let under_exe = get_window_exe_name(under).unwrap_or_default();
     let under_class = window_class(under).unwrap_or_default();
@@ -4617,10 +4354,6 @@ fn check_auto_minimize_inner(piko_hwnd: Option<isize>, notch: RECT, fg: HWND) ->
         return rects.iter().any(|tab| tab_hit(tab, &under_rect, &notch));
     }
 
-    // 3. Games: the window must cover the whole monitor it is on, and it must
-    // not be an ordinary maximized window. `IsZoomed` is the honest separator:
-    // a maximized browser/editor keeps the MAXIMIZE style, while a borderless
-    // or exclusive fullscreen game does not.
     let covers_monitor = rect.left <= monitor.left + 2
         && rect.top <= monitor.top + 2
         && rect.right >= monitor.right - 2
@@ -4638,32 +4371,21 @@ fn check_auto_minimize_inner(piko_hwnd: Option<isize>, notch: RECT, fg: HWND) ->
 fn start_hover_loop(app: AppHandle, window: tauri::WebviewWindow, ui: Arc<UiState>) {
     let piko_hwnd = window.hwnd().ok().map(|h| h.0 as isize);
     thread::spawn(move || {
-        // UI Automation needs COM on this thread: the browser tab overlap test
-        // runs here, on the same thread that polls the cursor.
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let mut was_inside = false;
         let mut was_auto_min = false;
         let mut was_lbutton = false;
         let mut drag_from_below = false;
-        // Footprint the notch had when auto-minimize latched; keeps the overlap
-        // test from chasing the smaller minimal pill. See the check below.
         let mut min_anchor: Option<(f64, f64)> = None;
         let mut hotkey_pressed = false;
         let mut agent_hotkey_pressed = false;
         let mut last_event = Instant::now() - Duration::from_secs(10);
         let mut last_auto_check = Instant::now() - Duration::from_secs(10);
-        // Cached window geometry: the tick only reads these, and they are
-        // refreshed off the webview on a slower beat.
         let mut geom: Option<(i32, i32, u32, u32, f64)> = None;
         let mut geometry_at = Instant::now() - Duration::from_secs(10);
         loop {
             thread::sleep(Duration::from_millis(30));
 
-            // Global hotkey check for Piko AI. Only the combo picked in
-            // Settings is watched, and only while Piko is *not* focused: when
-            // the notch owns the keyboard its own keydown handler toggles the
-            // panel, so firing here as well closed and immediately reopened it
-            // — the panel looked like it opened by itself.
             let ctrl_down = unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) } as u16 & 0x8000 != 0;
             let shift_down = unsafe { GetAsyncKeyState(VK_SHIFT.0 as i32) } as u16 & 0x8000 != 0;
             let alt_down = unsafe { GetAsyncKeyState(VK_MENU.0 as i32) } as u16 & 0x8000 != 0;
@@ -4684,12 +4406,6 @@ fn start_hover_loop(app: AppHandle, window: tauri::WebviewWindow, ui: Arc<UiStat
                 hotkey_pressed = false;
             }
 
-            // The agent has its own combination because arming it is a
-            // different action from asking a question. Unlike the AI panel
-            // shortcut this one also fires while Piko is focused: at idle the
-            // webview has no text field to catch it, and after a run the panel
-            // may already be open. No JS handler mirrors it, so there is no
-            // double toggle.
             let agent_hotkey = watched_hotkey(&AGENT_HOTKEY);
             let agent_match = AI_ENABLED.load(Ordering::Relaxed)
                 && agent_hotkey.down(ctrl_down, alt_down, shift_down, win_down);
@@ -4704,9 +4420,6 @@ fn start_hover_loop(app: AppHandle, window: tauri::WebviewWindow, ui: Arc<UiStat
                 agent_hotkey_pressed = false;
             }
 
-            // The window only moves or resizes when the user does something, so
-            // asking the webview for its geometry on every 30ms tick was pure
-            // wakeup cost. A 150ms refresh is far faster than any real move.
             if geom.is_none() || geometry_at.elapsed() >= Duration::from_millis(150) {
                 let Ok(position) = window.outer_position() else {
                     continue;
@@ -4731,16 +4444,6 @@ fn start_hover_loop(app: AppHandle, window: tauri::WebviewWindow, ui: Arc<UiStat
             let left = pos_x as f64 + (size_w as f64 - footprint_width) / 2.0;
             let top = pos_y as f64;
 
-            // Auto-minimize: a browser whose tab strip really sits under the
-            // notch, or a true fullscreen game on the same monitor.
-            //
-            // The test must not read the footprint the shrink itself changed:
-            // minimizing takes the notch from 228x40 to 96x18, which can pull
-            // it off the tab, expand it again, and start a flicker loop. So the
-            // footprint from the moment it latched is reused until it lets go.
-            // The check walks the other window's UI tree, so it runs on a
-            // slower beat than the cursor: a tab strip does not appear in the
-            // 400ms it takes to notice.
             if last_auto_check.elapsed() >= Duration::from_millis(400) {
                 last_auto_check = Instant::now();
                 let (probe_w, probe_h) =
@@ -4756,10 +4459,6 @@ fn start_hover_loop(app: AppHandle, window: tauri::WebviewWindow, ui: Arc<UiStat
                 if !should_min {
                     min_anchor = None;
                 } else if !was_auto_min {
-                    // Latch the footprint from before the shrink, and keep it:
-                    // widening the probe later (an opened AI card) would make
-                    // the notch stay minimal for a tab the idle pill never
-                    // covered.
                     min_anchor = Some((footprint_width, footprint_height));
                 }
                 if should_min != was_auto_min {
@@ -4772,7 +4471,6 @@ fn start_hover_loop(app: AppHandle, window: tauri::WebviewWindow, ui: Arc<UiStat
                 continue;
             }
 
-            // GetKeyState returns a i16; high-bit set means the key is down.
             let lbutton_down =
                 unsafe { GetKeyState(VK_LBUTTON.0 as i32) } & (u16::MAX as i16 + 1) != 0;
             if lbutton_down && !was_lbutton {
@@ -4782,9 +4480,6 @@ fn start_hover_loop(app: AppHandle, window: tauri::WebviewWindow, ui: Arc<UiStat
             }
             was_lbutton = lbutton_down;
 
-            // Only expand the hit zone to the full window width when a drag
-            // started below the notch window (e.g. dragging a file from Explorer),
-            // never when dragging another app's titlebar underneath.
             let (check_left, check_width, check_height) = if lbutton_down && drag_from_below {
                 (pos_x as f64, size_w as f64, size_h as f64)
             } else {
@@ -4799,14 +4494,11 @@ fn start_hover_loop(app: AppHandle, window: tauri::WebviewWindow, ui: Arc<UiStat
             if inside != was_inside {
                 was_inside = inside;
                 let _ = window.set_ignore_cursor_events(!inside);
-                // Only emit hover events for real hover (not drag-expand).
                 if !lbutton_down {
                     let _ = app.emit("piko://hover", inside);
                 }
                 last_event = Instant::now();
             } else if inside && !lbutton_down && last_event.elapsed() > Duration::from_secs(2) {
-                // Re-announce hover occasionally so a webview that started
-                // after the cursor arrived still opens.
                 let _ = app.emit("piko://hover", true);
                 last_event = Instant::now();
             }
@@ -4817,8 +4509,8 @@ fn start_hover_loop(app: AppHandle, window: tauri::WebviewWindow, ui: Arc<UiStat
 #[cfg(test)]
 mod tests {
     use super::{
-        bing_hit_url, detect_reply_language, normalize_hit_url, parse_bing_results,
-        parse_search_results, tab_hit, user_message_only,
+        bing_hit_url, detect_reply_language, github_repo_path, normalize_hit_url,
+        parse_bing_results, parse_search_results, tab_hit, user_message_only,
     };
     use windows::Win32::Foundation::RECT;
 
@@ -4831,7 +4523,6 @@ mod tests {
         }
     }
 
-    // A maximized 1920x1080 window and the idle notch (228x40) centred on it.
     fn maximized() -> RECT {
         rect(-8, -8, 1928, 1040)
     }
@@ -4841,9 +4532,18 @@ mod tests {
     }
 
     #[test]
+    fn accepts_only_github_repository_urls_for_contributor_data() {
+        assert_eq!(
+            github_repo_path("https://github.com/example/project.git").unwrap(),
+            "example/project"
+        );
+        assert!(github_repo_path("https://github.com.evil/example/project").is_err());
+        assert!(github_repo_path("https://github.com/example/project/tree/main").is_err());
+    }
+
+    #[test]
     fn shrinks_when_a_real_tab_sits_under_the_notch() {
-        // Chrome tab strip measured on this machine: tabs start at x=28, are
-        // 182px wide, and hug the top edge of the window.
+
         let tabs = [
             rect(28, 0, 210, 41),
             rect(210, 0, 392, 41),
@@ -4858,7 +4558,6 @@ mod tests {
 
     #[test]
     fn stays_put_in_the_empty_tail_of_the_tab_strip() {
-        // Two tabs only: the strip ends at x=392 and the notch starts at 846.
         let tabs = [rect(28, 0, 210, 41), rect(210, 0, 392, 41)];
         let hit = tabs.iter().any(|tab| tab_hit(tab, &maximized(), &notch()));
         assert!(!hit, "empty tab-strip space must not shrink the notch");
@@ -4866,8 +4565,6 @@ mod tests {
 
     #[test]
     fn ignores_editor_tabs_from_electron_apps() {
-        // Kiro / Antigravity IDE expose editor tabs at y=35..65 on a maximized
-        // window whose top is -8, i.e. 43px below the edge — not a browser tab.
         let editor_tabs = [rect(266, 35, 386, 65), rect(386, 35, 506, 65)];
         let hit = editor_tabs
             .iter()
@@ -4877,7 +4574,6 @@ mod tests {
 
     #[test]
     fn ignores_sidebar_rows_that_are_tall_and_left_aligned() {
-        // VS Code's activity bar items: 42px wide, 42px tall, starting at x=0.
         let rows = [rect(0, 35, 42, 77), rect(0, 77, 42, 119)];
         let hit = rows.iter().any(|tab| tab_hit(tab, &maximized(), &notch()));
         assert!(!hit);
@@ -4887,53 +4583,36 @@ mod tests {
     fn needs_six_pixels_of_contact_on_both_axes() {
         let window = maximized();
         let notch = notch();
-        // 4px horizontal graze: below the deadband.
         assert!(!tab_hit(&rect(1076, 0, 1200, 41), &window, &notch));
-        // Plenty of width, but the tab ends 4px into the notch vertically.
         assert!(!tab_hit(&rect(1066, -20, 1200, 4), &window, &notch));
-        // 10px of contact on both axes: a real hit.
         assert!(tab_hit(&rect(1066, 0, 1200, 50), &window, &notch));
     }
 
     #[test]
     fn the_language_comes_from_the_typed_text_only() {
-        // An Indonesian skill block used to sit after an English question and
-        // outvote it, so an English message was answered in Indonesian.
-        let prompt = "User: hello there, can you explain how this works\n\
-[ACTIVE SKILLS & MCP EXTENSIONS]\n\
-[Skill: Context7]: Prioritaskan penghematan token maksimal dan sajikan dokumentasi yang langsung tepat sasaran.";
+        let prompt = "User: hello there, can you explain how this works\n\n\
+[LIVE WEB DATA]\n\
+Prioritaskan penghematan token maksimal dan sajikan dokumentasi yang langsung tepat sasaran.";
         assert_eq!(user_message_only(prompt), "hello there, can you explain how this works");
 
-        // The verdict must be the same with and without the skill block; a
-        // short English question is allowed to be "unclear" (the prompt then
-        // falls back to English), but never Indonesian.
-        let with_skill = detect_reply_language(user_message_only(prompt));
+        let with_context = detect_reply_language(user_message_only(prompt));
         let bare = detect_reply_language(user_message_only(
             "User: hello there, can you explain how this works",
         ));
-        assert_eq!(with_skill, bare);
-        assert_ne!(with_skill, Some("Indonesian"));
+        assert_eq!(with_context, bare);
+        assert_ne!(with_context, Some("Indonesian"));
 
-        // A real Indonesian question must never be read as English: a short
-        // message may stay "unclear" (the prompt then follows the user), but
-        // English would be an outright wrong instruction.
         let indonesian = detect_reply_language(user_message_only(
             "User: halo, tolong jelaskan cara kerja fitur ini dong, saya belum paham sama sekali",
         ));
         assert_ne!(indonesian, Some("English"));
 
-        // Short chat Indonesian is mostly pronouns, so it has to be answered
-        // from markers alone — whatlang read this one as Icelandic.
         assert_eq!(detect_reply_language("nama gw siapa"), Some("Indonesian"));
         assert_eq!(detect_reply_language("lu siapa ya"), Some("Indonesian"));
 
-        // A mixed message follows the language that dominates, not the one it
-        // starts with: five Indonesian markers against four English ones.
         let mixed = detect_reply_language("why u using this, kenapa gitu dah gajelas banget");
         assert_eq!(mixed, Some("Indonesian"));
 
-        // Desktop agent prompts wrap the user's TASK in an English wrapper;
-        // language detection must read only the TASK text.
         let agent_prompt = "You are Piko Desktop Agent, controlling the user's Windows desktop.\n\n\
 WINDOW: Notepad (5 addressable elements)\n\n\
 TASK: buka notepad dan tulis pesan selamat pagi buat tim\n\n\
@@ -4952,10 +4631,7 @@ Rules: act only on refs printed above.";
 
     #[test]
     fn only_the_control_at_the_top_edge_counts_as_the_tab_strip() {
-        // Taken from a live maximized browser: the strip itself sits at y=0,
-        // while a page's own tablist reported y=227 and a sidebar's items
-        // reported negative tops. Reading whichever Tab control answered first
-        // is what made the list alternate between 12 and 2 entries.
+
         let window = rect(-8, -8, 1928, 1040);
         assert_eq!(super::strip_offset(&[rect(28, 0, 199, 41)], &window), Some(8));
         assert_eq!(
@@ -4971,7 +4647,6 @@ Rules: act only on refs printed above.";
 
     #[test]
     fn a_tab_strip_far_below_the_window_top_is_not_a_browser_tab() {
-        // A window pushed down the screen: its strip is 40px below its own top.
         let window = rect(111, 128, 1407, 936);
         let notch = rect(846, 100, 1074, 140);
         let tab = rect(805, 183, 987, 211);
@@ -4982,18 +4657,13 @@ Rules: act only on refs printed above.";
     fn decodes_the_duckduckgo_redirect_into_the_real_url() {
         let href = "//duckduckgo.com/l/?uddg=https%3A%2F%2Ftauri.app%2Fstart%2F&rut=abc";
         assert_eq!(normalize_hit_url(href), "https://tauri.app/start/");
-        // A bare hit with no wrapper is already usable.
         assert_eq!(normalize_hit_url("https://example.com/a"), "https://example.com/a");
-        // A protocol-relative link needs a scheme.
         assert_eq!(normalize_hit_url("//example.com/b"), "https://example.com/b");
-        // Anything that is not a web page is dropped rather than rendered.
         assert_eq!(normalize_hit_url("/settings"), "");
     }
 
     #[test]
     fn reads_search_rows_out_of_the_lite_page() {
-        // Trimmed copy of lite.duckduckgo.com/lite/?q=... — the two markers the
-        // parser keys on are `class='result-link'>` and `class='result-snippet'>`.
         let html = r#"
             <tr><td><a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Ftauri.app%2F&amp;rut=1" class='result-link'>Tauri 2.0 | Tauri</a></td></tr>
             <tr><td class='result-snippet'>The cross-platform <b>app</b> toolkit &amp; more.</td></tr>
@@ -5011,7 +4681,6 @@ Rules: act only on refs printed above.";
 
     #[test]
     fn caps_search_rows_and_drops_duplicates() {
-        // Six distinct hits, capped at four; the repeated URL collapses to one.
         let rows: String = (0..6)
             .map(|i| {
                 format!(
@@ -5031,8 +4700,6 @@ Rules: act only on refs printed above.";
 
     #[test]
     fn bing_results_survive_its_redirect_wrapper() {
-        // The shape Bing serves when DuckDuckGo is unreachable: the real URL is
-        // base64 inside `u=a1…`.
         let html = r#"<ol id="b_results"><li class="b_algo" data-id iid=SERP.1><div class="b_tpcn"><a class="tilk" href="https://www.bing.com/ck/a?!&amp;&amp;p=1&amp;u=a1aHR0cHM6Ly9vcGVuYWkuY29tLw&amp;ntb=1"></a></div><h2><a target="_blank" href="https://www.bing.com/ck/a?!&amp;&amp;p=2&amp;u=a1aHR0cHM6Ly9vcGVuYWkuY29tLw&amp;ntb=1" h="ID=SERP,5127.2">OpenAI</a></h2><p class="b_lineclamp4">AI research &amp; deployment.</p><cite>https://openai.com</cite></li><li class="b_algo" data-id iid=SERP.2><h2><a href="https://www.bing.com/ck/a?!&amp;p=3&amp;u=a1aHR0cHM6Ly9jaGF0Z3B0LmNvbS8&amp;ntb=1">ChatGPT</a></h2><p>Talk to the model.</p></li></ol>"#;
         let hits = parse_bing_results(html, 6);
         assert_eq!(hits.len(), 2, "{} hit(s)", hits.len());
@@ -5097,5 +4764,119 @@ mod artifact_tests {
         assert_eq!(readme, "# demo\n");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod social_tests {
+    use super::*;
+
+    const TIKTOK_EMBED: &str = r#"<html><body><script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">{"__DEFAULT_SCOPE__":{"webapp.user-detail":{"userInfo":{"id":"5831967","uniqueId":"charlidamelio","nickname":"charli d\u2019amelio","avatarThumbUrl":"https://p16.tiktokcdn.com/a.jpeg?x=1&y=2","verified":true,"followingCount":1461,"followerCount":160500000,"heartCount":-479365975,"signature":"orca enthusiast"}},"statusCode":0}}}</script></body></html>"#;
+
+    #[test]
+    fn tiktok_embed_reads_the_profile_and_its_stats() {
+        let profile = parse_tiktok_user(TIKTOK_EMBED, "charlidamelio").unwrap();
+        assert_eq!(profile["platform"], "tiktok");
+        assert_eq!(profile["name"], "charli d\u{2019}amelio");
+        assert_eq!(profile["handle"], "charlidamelio");
+        assert_eq!(profile["stats"]["followers"], 160_500_000);
+        assert_eq!(profile["stats"]["following"], 1461);
+        assert_eq!(profile["stats"]["likes"], 479_365_975);
+        assert!(profile["stats"]["posts"].is_null());
+        assert_eq!(profile["url"], "https://www.tiktok.com/@charlidamelio");
+    }
+
+    #[test]
+    fn a_page_without_a_profile_says_so() {
+        let error = parse_tiktok_user("<html>login</html>", "nobody").unwrap_err();
+        assert!(error.contains("@nobody"), "{error}");
+    }
+
+    #[test]
+    fn braces_inside_strings_do_not_end_the_object() {
+        let html = r#"{"userInfo":{"signature":"a } b","followerCount":7}}"#;
+        assert_eq!(
+            brace_object(html, "\"userInfo\":").as_deref(),
+            Some(r#"{"signature":"a } b","followerCount":7}"#)
+        );
+    }
+
+    const INSTAGRAM_PAGE: &str = r#"<html><head>
+<meta property="og:type" content="profile">
+<meta property="og:image" content="https://scontent.cdninstagram.com/a.jpg?v=1&amp;x=2">
+<meta property="og:title" content="NASA (&#064;nasa) &#x2022; Instagram photos and videos">
+<meta property="og:description" content="104M Followers, 95 Following, 5,038 Posts - See Instagram photos and videos from NASA (&#064;nasa)">
+</head></html>"#;
+
+    #[test]
+    fn instagram_reads_counts_from_the_crawler_page() {
+        let profile = parse_meta_profile(INSTAGRAM_PAGE, "instagram", "Instagram", "nasa").unwrap();
+        assert_eq!(profile["platform"], "instagram");
+        assert_eq!(profile["name"], "NASA");
+        assert_eq!(profile["handle"], "nasa");
+        assert_eq!(profile["avatar"], "https://scontent.cdninstagram.com/a.jpg?v=1&x=2");
+        assert_eq!(profile["stats"]["followers"], 104_000_000);
+        assert_eq!(profile["stats"]["following"], 95);
+        assert_eq!(profile["stats"]["posts"], 5_038);
+        assert_eq!(profile["url"], "https://www.instagram.com/nasa/");
+    }
+
+    #[test]
+    fn threads_reads_followers_and_threads() {
+        let page = r#"<meta property="og:title" content="Mark Zuckerberg (&#064;zuck) &#x2022; Threads, Say more">
+<meta property="og:description" content="5.8M Followers &#x2022; 181 Threads &#x2022; Mostly superintelligence and MMA takes.">"#;
+        let profile = parse_meta_profile(page, "threads", "Threads", "zuck").unwrap();
+        assert_eq!(profile["name"], "Mark Zuckerberg");
+        assert_eq!(profile["stats"]["followers"], 5_800_000);
+        assert_eq!(profile["stats"]["posts"], 181);
+        assert!(profile["stats"]["following"].is_null());
+        assert_eq!(profile["url"], "https://www.threads.com/@zuck");
+    }
+
+    #[test]
+    fn a_private_instagram_page_is_an_error_not_zeros() {
+        let error =
+            parse_meta_profile("<html><title>Login</title></html>", "instagram", "Instagram", "nasa")
+                .unwrap_err();
+        assert!(error.contains("@nasa"), "{error}");
+    }
+
+    #[test]
+    fn bluesky_reads_the_public_profile() {
+        let payload = serde_json::json!({
+            "did": "did:plc:z72i7hdynmk6r22z27h6tvur",
+            "handle": "bsky.app",
+            "displayName": "Bluesky",
+            "description": "Social media as it should be.",
+            "avatar": "https://cdn.bsky.app/avatar.jpg",
+            "followersCount": 4_120_000,
+            "followsCount": 312,
+            "postsCount": 9_870,
+            "verification": { "verifiedStatus": "valid" }
+        });
+        let profile = parse_bluesky_profile(&payload, "bsky.app").unwrap();
+        assert_eq!(profile["name"], "Bluesky");
+        assert_eq!(profile["stats"]["followers"], 4_120_000);
+        assert_eq!(profile["stats"]["following"], 312);
+        assert_eq!(profile["stats"]["posts"], 9_870);
+        assert_eq!(profile["verified"], true);
+        assert_eq!(profile["url"], "https://bsky.app/profile/bsky.app");
+    }
+
+    #[test]
+    fn counts_accept_abbreviations_and_separators() {
+        assert_eq!(compact_count("104M"), Some(104_000_000));
+        assert_eq!(compact_count("1.2B"), Some(1_200_000_000));
+        assert_eq!(compact_count("5,038"), Some(5_038));
+        assert_eq!(compact_count("95"), Some(95));
+        assert_eq!(compact_count("Followers"), None);
+    }
+
+    #[test]
+    fn usernames_are_checked_before_a_request() {
+        assert_eq!(social_username("@charlidamelio").unwrap(), "charlidamelio");
+        assert!(social_username(" ").is_err());
+        assert!(social_username("bad name").is_err());
+        assert!(social_username(&"a".repeat(31)).is_err());
     }
 }

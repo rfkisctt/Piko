@@ -1,0 +1,236 @@
+/* Settings → Social. Same material as the rest of Piko Settings: one flat card
+   without a rim, with horizontal row separators and an uppercase group label. */
+
+.socp {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.socp-card {
+  display: flex;
+  flex-direction: column;
+  padding: 4px 0;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.045);
+}
+
+.socp-label {
+  padding: 6px 14px 5px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+
+.socp-row,
+.socp-add {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 7px 14px;
+}
+
+.socp-mark {
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  color: #fff;
+}
+
+.socp-mark svg,
+.socp-add-mark svg,
+.socp-menu-item-mark svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+}
+
+.socp-platform {
+  flex: 0 0 74px;
+  font-size: 12px;
+  font-weight: 550;
+  letter-spacing: -0.004em;
+  color: var(--text);
+}
+
+.socp-field {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.06);
+  transition: background 160ms ease, box-shadow 160ms ease;
+}
+
+.socp-field > span {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.socp-field:focus-within {
+  background: rgba(255, 255, 255, 0.09);
+  box-shadow: 0 0 0 1px rgba(10, 132, 255, 0.55);
+}
+
+/* The add row's network picker: the same borderless trigger and floating list
+   the Settings pickers draw, sized to sit beside a username field. */
+.socp-menu {
+  position: relative;
+  flex: 0 0 102px;
+}
+
+.socp-add-mark {
+  flex: 0 0 14px;
+  width: 14px;
+  height: 14px;
+  display: grid;
+  place-items: center;
+  color: #fff;
+}
+
+.socp-menu-btn {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  height: 28px;
+  padding: 0 9px 0 10px;
+  border: none;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: default;
+  transition: background 160ms ease;
+}
+
+.socp-menu-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.socp-menu.is-open .socp-menu-btn {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.socp-menu-label {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.socp-menu-btn .menu-chevron {
+  margin-left: auto;
+}
+
+.socp-menu-pop {
+  min-width: 168px;
+}
+
+.socp-menu-item-mark {
+  flex: 0 0 14px;
+  width: 14px;
+  height: 14px;
+  display: grid;
+  place-items: center;
+  color: var(--text-2);
+}
+
+.menu-item.is-on .socp-menu-item-mark {
+  color: #fff;
+}
+
+.socp-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 11.5px;
+}
+
+.socp-input::placeholder {
+  color: var(--text-3);
+}
+
+.socp-remove {
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  color: var(--text-3);
+  transition: background 160ms ease, color 160ms ease;
+}
+
+.socp-remove svg {
+  width: 12px;
+  height: 12px;
+}
+
+.socp-remove:hover {
+  background: rgba(255, 69, 58, 0.18);
+  color: #ff8078;
+}
+
+.socp-add-btn {
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  background: #0a84ff;
+  color: #fff;
+  cursor: pointer;
+  transition: background 160ms ease, transform 160ms ease;
+}
+
+.socp-add-btn svg {
+  width: 13px;
+  height: 13px;
+}
+
+.socp-add-btn:hover {
+  background: #2f95ff;
+}
+
+.socp-add-btn:active {
+  transform: scale(0.96);
+}
+
+.socp-add.is-full {
+  min-height: 30px;
+}
+
+.socp-add-note,
+.socp-empty {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-3);
+}
+
+.socp-empty {
+  padding: 8px 14px;
+}
+
+

@@ -6,8 +6,6 @@
     <meta name="theme-color" content="#050505" />
     <title>Piko</title>
     <style>
-      /* Before the bundle's stylesheet lands: no scrollbar, no half-built
-         notch on the opening frame. Boot paints first, then lets it in. */
       html,
       body {
         margin: 0;
@@ -120,7 +118,7 @@
                         <span id="media-source">Nothing playing</span>
                       </div>
                       <h1 id="media-title">Not Playing</h1>
-                      <p id="media-artist">Play something and it lands here.</p>
+                      <p id="media-artist"></p>
                     </div>
                   </div>
 
@@ -404,6 +402,229 @@
                     </div>
                   </div>
                 </section>
+                <section class="page page-weather" id="page-weather" aria-label="Weather">
+                  <div class="wx-view">
+                    <div class="wx-head">
+                      <button class="wx-place" id="wx-place" type="button" aria-label="Change city">
+                        <svg class="wx-pin" viewBox="0 0 24 24" aria-hidden="true">
+                          <path d="M12 21c4.2-4.6 6.2-7.9 6.2-10.4a6.2 6.2 0 1 0-12.4 0C5.8 13.1 7.8 16.4 12 21z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+                          <circle cx="12" cy="10.4" r="2.4" fill="none" stroke="currentColor" stroke-width="1.8"/>
+                        </svg>
+                        <span id="wx-place-name">Locating…</span>
+                        <svg class="wx-caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.8 6 8l3-3.2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                      </button>
+                      <span class="wx-date" id="wx-date"></span>
+                      <span class="wx-air" id="wx-air" hidden></span>
+                      <span class="wx-updated" id="wx-updated"></span>
+                      <div class="wx-range" role="group" aria-label="Forecast range">
+                        <button class="wx-range-btn is-on" type="button" data-range="days" aria-pressed="true" title="Next 7 days">7d</button>
+                        <button class="wx-range-btn" type="button" data-range="hours" aria-pressed="false" title="Next 12 hours">12h</button>
+                      </div>
+                      <button class="wx-refresh" id="wx-refresh" type="button" aria-label="Refresh weather" title="Refresh">
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                          <path d="M20 12a8 8 0 1 1-2.4-5.7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+                          <path d="M20.4 4.4v4.2h-4.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                        </svg>
+                      </button>
+                    </div>
+
+                    <div class="wx-now" id="wx-now">
+                      <span class="wx-figure" id="wx-figure" aria-hidden="true"></span>
+                      <div class="wx-now-copy">
+                        <span class="wx-line">
+                          <span class="wx-cond" id="wx-cond">Looking outside…</span>
+                          <button class="wx-temp" id="wx-temp" type="button" aria-label="Temperature, tap to switch unit" data-tip="Show Fahrenheit">--°</button>
+                        </span>
+                        <span class="wx-place-line" id="wx-place-line">Locating…</span>
+                      </div>
+                      <div class="wx-sun" aria-label="Sunrise and sunset">
+                        <span class="wx-sun-item">
+                          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="16.4" r="3.4" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 7.6v2.4M4.6 16.4h1.8M17.6 16.4h1.8M6.8 11.2l1.3 1.3M17.2 11.2l-1.3 1.3M2.8 21h18.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                          <span id="wx-sunrise">--</span>
+                        </span>
+                        <span class="wx-daylight" id="wx-daylight">--</span>
+                        <span class="wx-sun-item is-set">
+                          <span id="wx-sunset">--</span>
+                          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="16.4" r="3.4" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 10v-2.4M4.6 16.4h1.8M17.6 16.4h1.8M6.8 11.2l1.3 1.3M17.2 11.2l-1.3 1.3M2.8 21h18.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                        </span>
+                      </div>
+                    </div>
+
+                    <div class="wx-stats">
+                      <span class="wx-stat is-rain">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.1 15.6h10.3a3.4 3.4 0 0 0 .3-6.8 5.2 5.2 0 0 0-9.9-.9 3.9 3.9 0 0 0-.7 7.7z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M8.6 18l-.6 1.5M12.4 18l-.6 1.5M16.2 18l-.6 1.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                        <span class="wx-stat-k">Rain</span>
+                        <b id="wx-rain">--%</b>
+                      </span>
+                      <span class="wx-stat" id="wx-stat-humidity">
+                        <span class="wx-stat-k">Humidity</span>
+                        <b id="wx-humidity">--%</b>
+                      </span>
+                      <span class="wx-stat">
+                        <span class="wx-stat-k">Wind</span>
+                        <b id="wx-wind">-- km/h</b>
+                      </span>
+                      <span class="wx-stat">
+                        <span class="wx-stat-k" id="wx-feels-k">Feels</span>
+                        <b id="wx-feels">--°</b>
+                      </span>
+                    </div>
+
+                    <div class="wx-days" id="wx-days" role="list" aria-label="Daily forecast"></div>
+
+                    <form class="wx-search" id="wx-search" hidden autocomplete="off">
+                      <span class="wx-search-field">
+                        <svg viewBox="0 0 16 16" aria-hidden="true">
+                          <circle cx="7" cy="7" r="4.4" fill="none" stroke="currentColor" stroke-width="1.5"/>
+                          <path d="M10.4 10.4 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                        </svg>
+                        <input class="wx-search-input" id="wx-search-input" type="text" placeholder="Search a city…" maxlength="60" spellcheck="false" />
+                      </span>
+                      <button class="wx-search-close" id="wx-search-close" type="button" aria-label="Close city search">
+                        <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3.4 3.4 8.6 8.6M8.6 3.4 3.4 8.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+                      </button>
+                      <div class="wx-results" id="wx-results" role="listbox" aria-label="Cities"></div>
+                    </form>
+                  </div>
+                </section>
+
+                <section class="page page-github" id="page-github" aria-label="GitHub">
+                  <div class="gh-view">
+                    <div class="gh-top" id="gh-top" hidden>
+                      <span class="gh-avatar" id="gh-avatar" aria-hidden="true"></span>
+                      <div class="gh-ident">
+                        <span class="gh-name" id="gh-name">—</span>
+                        <span class="gh-login" id="gh-login"></span>
+                      </div>
+                      <span class="gh-total" id="gh-total"></span>
+                      <button class="gh-refresh" id="gh-refresh" type="button" aria-label="Refresh GitHub" title="Refresh">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.4-5.7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M20.4 4.4v4.2h-4.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                      </button>
+                      <button class="gh-signout" id="gh-signout" type="button" aria-label="Sign out of GitHub" title="Sign out">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4.5H6.4A1.9 1.9 0 0 0 4.5 6.4v11.2a1.9 1.9 0 0 0 1.9 1.9H15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M12.4 12h7.4M16.6 8.8 19.8 12l-3.2 3.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                      </button>
+                    </div>
+
+                    <div class="gh-graph" id="gh-graph" hidden></div>
+                    <span class="gh-error-line" id="gh-error-line" hidden></span>
+
+                    <div class="gh-foot" id="gh-foot" hidden>
+                      <span class="gh-streak" id="gh-streak"></span>
+                      <span class="gh-legend" aria-hidden="true">
+                        <span>Less</span>
+                        <i class="l0"></i><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="l4"></i>
+                        <span>More</span>
+                      </span>
+                    </div>
+
+                    <div class="gh-signin" id="gh-signin">
+                      <span class="gh-mark" id="gh-mark" aria-hidden="true"></span>
+                      <span class="gh-signin-title">Connect GitHub</span>
+                      <form class="gh-form" id="gh-form" autocomplete="off">
+                        <span class="gh-field">
+                          <svg class="gh-field-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.4" r="3.4" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M4.8 20.2c.7-3.6 3.7-5.6 7.2-5.6s6.5 2 7.2 5.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+                          <input class="gh-input" id="gh-value" type="text" placeholder="username or token" autocomplete="off" spellcheck="false" />
+                        </span>
+                        <button class="gh-go" id="gh-go" type="submit">Connect</button>
+                      </form>
+                      <div class="gh-signin-foot">
+                        <button class="gh-token-link" id="gh-token-link" type="button">Create a token ↗</button>
+                      </div>
+                      <span class="gh-error" id="gh-error" hidden></span>
+                    </div>
+                  </div>
+                </section>
+
+                <section class="page page-social" id="page-social" aria-label="Social">
+                  <div class="social-view">
+                    <div class="social-rail" id="social-rail" role="list" aria-label="Social accounts"></div>
+                  </div>
+                </section>
+
+                <section class="page page-sysmon" id="page-sysmon" aria-label="System Monitor">
+                  <div class="sysmon-wrap">
+                    <div class="sysmon-grid" id="sysmon-grid"></div>
+                    <div class="sysmon-detail" id="sysmon-detail" hidden>
+                      <div class="sysmon-detail-left">
+                        <div class="sysmon-detail-ring-wrap">
+                          <svg class="sysmon-detail-ring" viewBox="0 0 48 48" aria-hidden="true">
+                            <circle class="sysmon-ring-bg" cx="24" cy="24" r="20" />
+                            <circle class="sysmon-detail-ring-fg" cx="24" cy="24" r="20" stroke-dasharray="125.66" stroke-dashoffset="125.66" />
+                          </svg>
+                          <span class="sysmon-detail-icon"></span>
+                        </div>
+                        <span class="sysmon-detail-val">--</span>
+                      </div>
+                      <div class="sysmon-detail-right">
+                        <div class="sysmon-detail-head">
+                          <span class="sysmon-detail-title">Metric</span>
+                          <button class="sysmon-back" id="sysmon-back" type="button">Back</button>
+                        </div>
+                        <span class="sysmon-detail-sub"></span>
+                        <ul class="sysmon-detail-list"></ul>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+                <section class="page page-prayer" id="page-prayer" aria-label="Prayer">
+                  <div class="prayer-view is-loading" id="prayer-view" aria-busy="true">
+                    <div class="prayer-head">
+                      <button class="prayer-refresh" id="prayer-refresh" type="button" aria-label="Refresh schedule">
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                          <path d="M20 12a8 8 0 1 1-2.4-5.7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+                          <path d="M20.4 4.4v4.2h-4.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                        </svg>
+                      </button>
+                      <button class="prayer-settings" id="prayer-settings" type="button" aria-label="Open Prayer settings">
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                          <path d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z" fill="none" stroke="currentColor" stroke-width="1.7"/>
+                          <path d="m19.4 13.5 1.1.9-1.6 2.8-1.4-.5a7.8 7.8 0 0 1-1.5.9l-.2 1.5h-3.3l-.2-1.5a7.8 7.8 0 0 1-1.5-.9l-1.4.5-1.6-2.8 1.1-.9a7.4 7.4 0 0 1 0-1.8l-1.1-.9 1.6-2.8 1.4.5a7.8 7.8 0 0 1 1.5-.9l.2-1.5h3.3l.2 1.5a7.8 7.8 0 0 1 1.5.9l1.4-.5 1.6 2.8-1.1.9a7.4 7.4 0 0 1 0 1.8Z" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>
+                        </svg>
+                      </button>
+                    </div>
+                    <div class="prayer-main">
+                      <span class="prayer-faith-icon" id="prayer-faith-icon" aria-hidden="true"></span>
+                      <div class="prayer-next">
+                        <div class="prayer-next-copy">
+                          <span class="prayer-next-kicker" id="prayer-next-kicker">Next prayer</span>
+                          <span class="prayer-next-name" id="prayer-next-name" aria-live="polite">Loading</span>
+                          <span class="prayer-next-meta">
+                            <span class="prayer-next-at" id="prayer-next-at">--:--</span>
+                            <span class="prayer-countdown">
+                              <svg viewBox="0 0 24 24" aria-hidden="true">
+                                <circle cx="12" cy="13" r="8" fill="none" stroke="currentColor" stroke-width="1.7"/>
+                                <path d="M12 8.5V13l3 1.8M9 2.5h6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+                              </svg>
+                              <span>in</span>
+                              <span id="prayer-countdown">--h --m</span>
+                            </span>
+                          </span>
+                          <span class="prayer-location" id="prayer-location">Bengkulu, Indonesia</span>
+                        </div>
+                      </div>
+                      <div class="prayer-timeline">
+                        <svg class="prayer-timeline-line" viewBox="0 0 100 30" preserveAspectRatio="none" aria-hidden="true">
+                          <path d="M10 26Q50 -18 90 26"/>
+                        </svg>
+                        <div class="prayer-times" id="prayer-times" role="list" aria-label="Today's prayer times"></div>
+                      </div>
+                    </div>
+                    <div class="prayer-foot" id="prayer-daylight-foot" hidden>
+                      <span class="prayer-daylight-item" title="Sunrise">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="16.4" r="3.4" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 7.6v2.4M4.6 16.4h1.8M17.6 16.4h1.8M6.8 11.2l1.3 1.3M17.2 11.2l-1.3 1.3M2.8 21h18.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                        <span class="prayer-daylight-key">Sunrise</span>
+                        <span class="prayer-daylight-time" id="prayer-sunrise">--:--</span>
+                      </span>
+                      <span class="prayer-daylight-item" title="Sunset">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="16.4" r="3.4" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M12 10V7.6M10.3 9.3 12 11l1.7-1.7M4.6 16.4h1.8M17.6 16.4h1.8M6.8 11.2l1.3 1.3M17.2 11.2l-1.3 1.3M2.8 21h18.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                        <span class="prayer-daylight-key">Sunset</span>
+                        <span class="prayer-daylight-time" id="prayer-sunset">--:--</span>
+                      </span>
+                      <span class="prayer-daylight-len" id="prayer-daylight"></span>
+                    </div>
+                    <div class="prayer-error" id="prayer-error" role="status" hidden></div>
+                  </div>
+                </section>
                 <section class="page page-translate" id="page-translate" aria-label="Translate">
                   <div class="tr-view">
                     <div class="ai-tr-langs">
@@ -478,6 +699,11 @@
                 <button class="tab-dot" type="button" data-page="3" aria-label="Calendar"></button>
                 <button class="tab-dot" type="button" data-page="4" aria-label="Reminders and note"></button>
                 <button class="tab-dot" type="button" data-page="5" aria-label="Money"></button>
+                <button class="tab-dot" type="button" data-page="6" aria-label="Weather"></button>
+                <button class="tab-dot" type="button" data-page="7" aria-label="GitHub"></button>
+                <button class="tab-dot" type="button" data-page="8" aria-label="Social"></button>
+                <button class="tab-dot" type="button" data-page="9" aria-label="System Monitor"></button>
+                <button class="tab-dot" type="button" data-page="10" aria-label="Prayer"></button>
                 <button class="tab-dot dock-gear" id="dock-gear" type="button" aria-label="Settings"></button>
               </div>
             </div>
@@ -665,7 +891,7 @@
                   </button>
                   <button class="ai-agent-stop" id="ai-agent-stop" type="button" hidden>Stop</button>
                   <button class="ai-action-btn ai-token-btn" id="ai-token-btn" type="button" aria-label="Token usage">
-                    <svg class="ai-token-ring" id="ai-token-ring-svg" viewBox="0 0 20 20" aria-hidden="true">
+                    <svg class="ai-token-ring" viewBox="0 0 20 20" aria-hidden="true">
                       <circle class="ai-token-ring-track" cx="10" cy="10" r="8"/>
                       <circle class="ai-token-ring-fill" id="ai-token-ring-fill" cx="10" cy="10" r="8" transform="rotate(-90 10 10)"/>
                     </svg>

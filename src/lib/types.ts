@@ -10,7 +10,6 @@ export type MediaInfo = {
   artwork: string | null;
   canNext: boolean;
   canPrev: boolean;
-  /** "music" | "video" | "image" | "unknown" — what the session says it is. */
   kind?: string;
 };
 
@@ -25,8 +24,6 @@ export type AudioInfo = {
   muted: boolean;
 };
 
-/* `supported` is false on a desktop monitor whose panel is driven over DDC:
-   the notch reads no value and stops asking rather than reporting a level. */
 export type BrightnessInfo = {
   level: number;
   supported: boolean;
@@ -38,7 +35,7 @@ export type DeviceInfo = {
   percent: number;
 };
 
-export type LyricLine = {
+type LyricLine = {
   time: number;
   text: string;
 };
@@ -49,7 +46,6 @@ export type Lyrics = {
   plain: string[];
   instrumental: boolean;
   source: string;
-  /** The catalogue rate-limited or challenged the request, so a retry may help. */
   blocked: boolean;
 };
 
@@ -100,13 +96,25 @@ export type AppSnapshot = {
   clips: ClipItem[];
 };
 
-export type InstallResult = {
-  installed: string[];
-  notes: string[];
-  errors: string[];
-};
 
 export type AgentActivity = {
   session: AgentSession;
   kind: "start" | "working" | "waiting" | "done" | "error";
+};
+
+export type AgentApproval = {
+  id: string;
+  agent: string;
+  agentName: string;
+  sessionId: string;
+  project: string;
+  cwd: string;
+  tool: string;
+  title: string;
+  detail: string;
+  code: string;
+  risk: string;
+  signature: string;
+  createdAt: number;
+  expiresAt: number;
 };

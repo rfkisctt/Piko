@@ -1,5 +1,3 @@
-/* Liquid Glass overrides for the Piko notch using nico-glass-kit. */
-
 .piko-glass-host {
   position: absolute;
   inset: 0;
@@ -16,45 +14,26 @@
   box-shadow: none;
 }
 
-/* Main notch shell: top stays black, lower body becomes clear liquid glass. */
 .notch.is-glass .wash {
   opacity: 0 !important;
 }
 
-/* Glass is an expanded-panel treatment only: the collapsed bar and the small
-   HUD toasts stay solid black. When the panel opens the shell goes clear and the
-   desktop behind the transparent window shows through itself — crisp, live, no
-   capture and no extra CPU. */
 .notch.is-glass:not(.is-glass-live) .piko-glass-host {
   opacity: 0;
 }
 
-/* Keep the surface BLACK until a desktop frame is actually painted into the
-   WebGL canvas. This prevents the "flash to transparent" flicker on open. */
 .notch.is-glass:not(.is-glass-live) .surface,
 .notch.is-glass.is-glass-live:not(.has-glass-frame) .surface {
   background: var(--black) !important;
   transition: background-color 0.22s cubic-bezier(0.22, 1, 0.36, 1) !important;
 }
 
-/* Only go transparent once the first frame is painted AND the shell is live —
-   but NEVER while the collapse spring runs. This selector is more specific
-   than the collapse rule below (5 classes vs 4), so without
-   :not(.is-collapsing) it kept winning and held the surface clear for the
-   whole spring: the glass dissolved into the desktop (the notch "vanished")
-   and the solid black only arrived after the collapse had already finished. */
 .notch.is-glass.is-glass-live.has-glass-frame:not(.is-collapsing) .surface,
 .notch.is-glass.is-glass-live.has-glass-frame.song-tide:not(.is-collapsing) .surface {
   background: transparent !important;
   transition: background-color 0.18s cubic-bezier(0.22, 1, 0.36, 1) !important;
 }
 
-/* Collapse has to dissolve across the whole shell spring (--shell-w = .5s),
-   not beat it: at .18–.22s the glass was already solid black while the box was
-   still 60% of the way through its spring, which read as "the notch vanished
-   before it finished collapsing". With the rule above now excluding
-   .is-collapsing, this is the only background rule left during the spring, so
-   the surface starts turning solid the moment the collapse begins. */
 .notch.is-glass.is-collapsing .surface {
   background: var(--black) !important;
   transition: background-color var(--shell-w) cubic-bezier(0.22, 1, 0.36, 1) !important;
@@ -66,9 +45,6 @@
   transition: opacity var(--shell-w) cubic-bezier(0.22, 1, 0.36, 1) !important;
 }
 
-/* Remove transform Backdrop Root on .expanded so inner glass controls can
-   refract .piko-glass-frame behind them. Keep margin-left in lockstep with
-   the width spring so opening/closing lyrics expands smoothly from center. */
 .notch.is-glass[data-mode="open"] .expanded {
   left: 50%;
   margin-left: -264px;
@@ -84,8 +60,6 @@
   margin-left: -308px;
 }
 
-/* Disable .track transform in glass mode so Chromium doesn't create a Backdrop Root
-   that blocks inner controls from refracting the notch backdrop. */
 .notch.is-glass .track {
   transform: none !important;
   will-change: margin-left !important;
@@ -98,9 +72,6 @@
   top: 0;
   left: 0;
   right: 0;
-  /* The native lens darkens what it refracts on its own, so this wash only has
-     to keep the header readable. A heavy body scrim (it used to sit at 86%)
-     hid the refraction ring completely. */
   height: 80%;
   background: linear-gradient(
     to bottom,
@@ -120,14 +91,9 @@
 
 .notch.is-glass.is-collapsing .surface::before {
   opacity: 0;
-  /* Same beat as the shell below it: fading this header scrim on the old .26s
-     lifted the top of the notch while the surface was still travelling to
-     black, so the collapse brightened for a frame. */
   transition: opacity var(--shell-w) cubic-bezier(0.22, 1, 0.36, 1) !important;
 }
 
-/* The captured desktop sits under every glass surface, so the kit refracts it
-   exactly like it refracts the page. */
 .piko-glass-frame {
   position: absolute;
   inset: 0;
@@ -163,8 +129,6 @@
   z-index: 3;
 }
 
-/* Ensure every glass-hosted control creates a local stacking context so its
-   .piko-glass-host (z-index: -1) sits cleanly behind its text and icons. */
 .notch.is-glass #pillbar,
 .notch.is-glass #dock,
 .notch.is-glass #timer-play,
@@ -191,7 +155,6 @@
   z-index: 0;
 }
 
-/* Dock: keep dots clean without a glass pill; reveal glass only when icons open. */
 .notch.is-glass #dock > .piko-glass-host {
   opacity: 0;
 }
@@ -205,7 +168,6 @@
   opacity: 0 !important;
 }
 
-/* Replace solid dark/gray backgrounds with clear nico-glass-kit surfaces. */
 .notch.is-glass #pillbar,
 .notch.is-glass #dock,
 .notch.is-glass #dock:hover,
@@ -237,8 +199,6 @@
   -webkit-backdrop-filter: none !important;
 }
 
-/* Balance top/bottom gap for attached file/image tiles in compact Ask Piko bar
-   so the tile stays comfortably clear of the bottom rim. */
 .notch[data-mode="ai"].has-bar-attach:not(.ai-expanded) {
   --notch-h: 98px;
 }
@@ -247,7 +207,6 @@
   padding: 2px 16px 14px;
 }
 
-/* Clean icon-only Clear (trash) and Saved (double-check) in Note card. */
 #note-clear {
   background: transparent !important;
   padding: 3px !important;
@@ -286,14 +245,12 @@
   padding: 3px;
 }
 
-/* Keep AI chat output bubble solid & legible over Liquid Glass. */
 .notch.is-glass .ai-bot-msg {
   background: #1c1c1e !important;
   border: 0 !important;
   box-shadow: none !important;
 }
 
-/* Compact, solid (non-transparent) file & image chips above user chat bubble. */
 .ai-user-file {
   width: 48px !important;
   height: 48px !important;
@@ -323,8 +280,6 @@
 .ai-user-file.is-code { background: #211b33 !important; }
 .ai-user-file.is-file { background: #1c1c1e !important; }
 
-/* Only the chat rows themselves are opaque: no extra card wrapping the whole
-   list, so the glass behind the gaps is never boxed in a second background. */
 .notch.is-glass .ai-history-row {
   background: #1d1d20;
 }
@@ -352,15 +307,13 @@
 .notch.is-glass .money-hero {
   background: radial-gradient(
     132% 90% at 50% 124%,
-    rgba(84, 164, 255, 0.34),
-    rgba(28, 92, 224, 0.16) 38%,
+    color-mix(in srgb, rgb(var(--ai-a, 69 143 255)) 34%, transparent),
+    color-mix(in srgb, rgb(var(--ai-b, 143 102 255)) 16%, transparent) 38%,
     rgba(9, 11, 20, 0) 72%
   ) !important;
   box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.14) !important;
 }
 
-/* High-contrast white/translucent-white ink & icons over Liquid Glass instead of
-   low-opacity gray so labels stay crisp on both light and dark wallpapers. */
 .notch.is-glass .time,
 .notch.is-glass .artist,
 .notch.is-glass .timer-kicker,
@@ -441,4 +394,64 @@
 .notch.is-glass #ai-tr-tgt-pill,
 .notch.is-glass #ai-tr-copy {
   color: #fff !important;
+}
+
+.notch.is-glass .wx-place,
+.notch.is-glass .wx-cond,
+.notch.is-glass .wx-temp,
+.notch.is-glass .wx-day-v,
+.notch.is-glass .wx-stat b,
+.notch.is-glass .wx-sun,
+.notch.is-glass .wx-result-name {
+  color: rgba(255, 255, 255, 0.96) !important;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+}
+
+.notch.is-glass .wx-date,
+.notch.is-glass .wx-updated,
+.notch.is-glass .wx-place-line,
+.notch.is-glass .wx-day-name,
+.notch.is-glass .wx-stat,
+.notch.is-glass .wx-daylight,
+.notch.is-glass .wx-day-v i,
+.notch.is-glass .wx-pin,
+.notch.is-glass .wx-caret,
+.notch.is-glass .wx-sun-item,
+.notch.is-glass .wx-result,
+.notch.is-glass .wx-result-where,
+.notch.is-glass .wx-refresh,
+.notch.is-glass .wx-search-close,
+.notch.is-glass .wx-search-field svg {
+  color: rgba(255, 255, 255, 0.82) !important;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+}
+
+.notch.is-glass .wx-search-input::placeholder {
+  color: rgba(255, 255, 255, 0.64) !important;
+}
+
+.notch.is-glass .gh-name,
+.notch.is-glass .gh-total,
+.notch.is-glass .gh-streak,
+.notch.is-glass .gh-signin-title {
+  color: rgba(255, 255, 255, 0.96) !important;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+}
+
+.notch.is-glass .gh-login,
+.notch.is-glass .gh-month,
+.notch.is-glass .gh-legend,
+.notch.is-glass .gh-signin-sub,
+.notch.is-glass .gh-signin-foot,
+.notch.is-glass .gh-mode,
+.notch.is-glass .gh-token-link,
+.notch.is-glass .gh-refresh,
+.notch.is-glass .gh-signout,
+.notch.is-glass .gh-field-icon {
+  color: rgba(255, 255, 255, 0.82) !important;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+}
+
+.notch.is-glass .gh-input::placeholder {
+  color: rgba(255, 255, 255, 0.64) !important;
 }

@@ -1,11 +1,4 @@
-/* Language names for the Translate window, plus a local detector.
-
-   The detector is deliberately offline: scripts are decisive (a Japanese
-   kana, a Cyrillic letter), and for Latin letters a handful of very common
-   function words separate the usual suspects. It only has to be right enough
-   to preselect the source pane — the model still reads the actual text. */
-
-export type Lang = { code: string; label: string };
+type Lang = { code: string; label: string };
 
 export const LANGS: Lang[] = [
   { code: "auto", label: "Detect language" },
@@ -90,7 +83,6 @@ export function detectLanguage(text: string): Lang {
   const sample = text.slice(0, 900);
   for (const script of SCRIPTS) {
     if (script.test.test(sample)) {
-      // Japanese uses kanji too, so it is checked before han characters.
       return { code: script.code, label: labelOf(script.code) };
     }
   }
@@ -101,8 +93,6 @@ export function detectLanguage(text: string): Lang {
   for (const [code, list] of Object.entries(WORDS)) {
     let score = 0;
     for (const word of list) if (unique.has(word)) score += 1;
-    // Indonesian and Malay share most of these words; the tie goes to
-    // Indonesian because that is the user's own default.
     if (score > best.score || (score > 0 && score === best.score && code === "id")) {
       best = { code, score };
     }

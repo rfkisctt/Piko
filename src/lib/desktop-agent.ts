@@ -17,14 +17,12 @@ export type DesktopActionLike = {
   url?: string;
 };
 
-export type MonitorRect = {
+type MonitorRect = {
   x: number;
   y: number;
   width: number;
   height: number;
 };
-
-/* ── intent ─────────────────────────────────────────────────────────── */
 
 const STRONG_VERBS =
   /^(buka|bukain|jalankan|klik|ketik|tulis|tekan|pencet|gulir|scroll|geser|seret|tarik|simpan|unduh|download|install|navigasi|kunjungi|browse|open|launch|run|start|click|double-click|right-click|type|press|hit|scroll|drag|save|navigate|visit|login|sign in|isi|fill|submit|kirim|send|unggah|upload|publish|posting|bagikan|share|tutup|close|minimize|maximize|restart|refresh|reload|zoom|salin|copy|paste|tempel|fokus|focus)\b/i;
@@ -47,30 +45,20 @@ function normalise(prompt: string): string {
     .trim();
 }
 
-/**
- * True when the prompt is an instruction to operate the desktop rather than a
- * question. Errs on the side of chat: a false negative only means the user
- * presses the Agent button, while a false positive would take over the screen.
- */
 export function looksLikeDesktopTask(prompt: string): boolean {
   const text = normalise(prompt);
   if (!text) return false;
   if (text.length > 1200) return false;
 
-  // An explicit force marker always wins.
   if (/^\/do\b/i.test(text)) return true;
-  // Every other slash command belongs to the command layer.
   if (text.startsWith("/")) return false;
 
-  // A question is a question, even when it contains "buka".
   if (QUESTION_START.test(text) && !/^\/do\b/i.test(text)) return false;
 
-  // A bare URL or domain is a desktop task: the browser has to open it.
   if (/\bhttps?:\/\/\S+/i.test(text)) return true;
   if (/^[\w-]+(\.[\w-]+)+(\/\S*)?$/.test(text)) return true;
 
   const startsStrong = STRONG_VERBS.test(text);
-  // "tolong buka notepad" / "please click Save" — look past the courtesy word.
   const afterPolite = text.replace(
     /^(tolong|coba|bisa|bisakah|please|kindly|piko|hey piko|hai piko)\s+/i,
     "",
@@ -82,35 +70,19 @@ export function looksLikeDesktopTask(prompt: string): boolean {
     return false;
   }
 
-  // "cara buka notepad" explains, it does not ask Piko to do it.
   if (TUTORIAL_WORDS.test(text) && !startsStrong && !politeStrong) return false;
 
   if (politeStrong) return true;
   if (startsStrong) return true;
 
-  // A weak verb needs a desktop noun to be a task ("cari di youtube").
   return hasNoun && WEAK_VERBS.test(text);
 }
 
-/** The task text with a leading `/do` removed. */
 export function desktopTaskText(prompt: string): string {
   return normalise(prompt).replace(/^\/do\s*/i, "");
 }
 
-/* ── tool contract ──────────────────────────────────────────────────── */
-
-/**
- * The part of the CLI's own guide (`agent-desktop skills get desktop`) the
- * model needs on every step: what a ref guarantees, the error codes it will
- * meet, and when a repeat is safe. The rules are read from the installed
- * guide rather than copied here, so a wording change in the CLI cannot leave
- * the prompt teaching an older contract.
- *
- * Read-only: an empty or unreadable guide returns "" and the prompt simply
- * keeps its built-in rules.
- */
 export function guideContract(raw: string, limit = 2400): string {
-  // The CLI prints CRLF; a stray \r would stop a heading from matching.
   const text = String(raw || "").replace(/\r\n?/g, "\n");
   if (!text.trim()) return "";
   const sections = new Set(["refs", "delivery and retry"]);
@@ -138,8 +110,6 @@ export function guideContract(raw: string, limit = 2400): string {
   return lines.join("\n");
 }
 
-/* ── consent ────────────────────────────────────────────────────────── */
-
 const MONEY =
   /\b(bayar|pembayaran|payment|checkout|check out|transfer|kirim uang|top ?up|topup|beli|purchase|order|pesan sekarang|subscribe|langganan|donate|donasi|saldo|wallet|dompet digital|qris|virtual account|kartu kredit|credit card|debit card|paypal|stripe)\b/i;
 
@@ -155,14 +125,14 @@ const SECRET =
 const SYSTEM =
   /\b(regedit|registry|diskpart|format c|cmd|command prompt|powershell|terminal|task manager|taskmgr|gpedit|services\.msc|control panel|system settings|pengaturan sistem|win\+r|alt\+f4|ctrl\+shift\+esc)\b/i;
 
-export type SensitiveReason =
+type SensitiveReason =
   | "money"
   | "destructive"
   | "send"
   | "secret"
   | "system";
 
-export type SensitiveContext = {
+type SensitiveContext = {
   task?: string;
   app?: string;
   url?: string;
@@ -176,13 +146,11 @@ const REASON_TEXT: Record<SensitiveReason, string> = {
   system: "This opens a system tool with broad access.",
 };
 
-/** The reason an action needs a one-off confirmation, or null when it is safe. */
 export function sensitiveReason(
   action: DesktopActionLike,
   context: SensitiveContext = {},
 ): SensitiveReason | null {
   const type = String(action.type || "").toLowerCase();
-  // A key combo is judged on its own: ctrl+s is a save, not a system tool.
   const parts = [
     action.name,
     action.text,
@@ -212,7 +180,6 @@ export function sensitiveText(reason: SensitiveReason): string {
   return REASON_TEXT[reason];
 }
 
-/** Stable identity for "the user already allowed this kind of action". */
 export function actionSignature(action: DesktopActionLike): string {
   const type = String(action.type || "").toLowerCase();
   const target = String(
@@ -224,11 +191,8 @@ export function actionSignature(action: DesktopActionLike): string {
   return `${type}|${target}`;
 }
 
-/* ── loop guard ─────────────────────────────────────────────────────── */
+type LoopVerdict = { stop: boolean; correction?: string };
 
-export type LoopVerdict = { stop: boolean; correction?: string };
-
-/** A cheap FNV-1a hash so two identical trees compare as one string. */
 export function treeHash(text: string): string {
   let hash = 0x811c9dc5;
   const value = String(text || "");
@@ -254,7 +218,6 @@ export class AgentLoopGuard {
     this.maxRepeat = Math.max(2, maxRepeat);
   }
 
-  /** False when the step budget is spent. */
   beginStep(): boolean {
     this.steps += 1;
     return this.steps <= this.maxSteps;
@@ -268,7 +231,6 @@ export class AgentLoopGuard {
     return this.maxSteps;
   }
 
-  /** Called once per observation, before the model sees the tree. */
   observe(hash: string): LoopVerdict {
     if (hash && hash === this.lastTree) {
       this.sameTree += 1;
@@ -280,20 +242,20 @@ export class AgentLoopGuard {
       return {
         stop: true,
         correction:
-          "The screen has not changed across three reads. Stop repeating the same move and finish with a short explanation.",
+          "Piko stopped because the screen did not change across three reads, so repeating the same move would not help.",
       };
     }
     return { stop: false };
   }
 
-  /** Called before an action runs. */
   act(action: DesktopActionLike): LoopVerdict {
     const type = String(action.type || "").toLowerCase();
     this.waitStreak = type === "wait" ? this.waitStreak + 1 : 0;
     if (this.waitStreak >= this.maxRepeat) {
       return {
         stop: true,
-        correction: "Three waits in a row did not help. Stop and explain what is missing.",
+        correction:
+          "Piko stopped because three waits in a row did not change anything.",
       };
     }
 
@@ -308,7 +270,7 @@ export class AgentLoopGuard {
       return {
         stop: true,
         correction:
-          "The same action has already failed twice. Stop instead of repeating it, and say what blocked the task.",
+          "Piko stopped because the same action already failed twice and repeating it would not help.",
       };
     }
     if (this.sameSignature >= 1) {
@@ -321,8 +283,6 @@ export class AgentLoopGuard {
     return { stop: false };
   }
 }
-
-/* ── element points ─────────────────────────────────────────────────── */
 
 type BoundsNode = {
   ref_id?: string;
@@ -339,11 +299,6 @@ function clamp01(value: number): number {
   return Math.min(1, Math.max(0, value));
 }
 
-/**
- * Centre of every addressed element, normalised to the primary monitor. Used
- * for the aura cursor and the notch mini-map before an action runs, so neither
- * has to pay for a separate `get bounds` round trip.
- */
 export function refPointsFromTree(
   tree: unknown,
   monitor: MonitorRect | null,

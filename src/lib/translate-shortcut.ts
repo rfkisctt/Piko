@@ -2,7 +2,7 @@
 // Vite does.
 import { hotkeyMatches, parseHotkey } from "./hotkeys.ts";
 
-export type TranslateShortcutAction = "translate" | "ai";
+type TranslateShortcutAction = "translate" | "ai";
 
 type ShortcutKey = Pick<KeyboardEvent, "key" | "code" | "shiftKey" | "ctrlKey" | "altKey" | "metaKey">;
 

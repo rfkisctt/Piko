@@ -59,10 +59,24 @@ fn candidates() -> Vec<PathBuf> {
         let bin = root.join("agent-desktop").join("bin");
         out.push(bin.join(&binary));
     }
+
+    // A non-standard npm prefix puts only its launcher on PATH, but the native
+    // binary still lives under that prefix. Resolve it from PATH instead of
+    // executing the `.cmd` shim through a shell.
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            out.push(
+                dir.join("node_modules")
+                    .join("agent-desktop")
+                    .join("bin")
+                    .join(&binary),
+            );
+        }
+    }
     out
 }
 
-/// The native binary, or the PATH launcher as a last resort.
+/// The native binary, if the CLI is installed.
 pub fn binary() -> Option<PathBuf> {
     for path in candidates() {
         if path.is_file() {
@@ -111,23 +125,23 @@ pub fn guide() -> String {
     text
 }
 
+/// The native binary only. An npm `.cmd` shim cannot run without a shell, and
+/// piping model-provided text through `cmd.exe` would let it be parsed as
+/// shell syntax (`&`, `|`, `^`), so Windows reports "not installed" instead of
+/// falling back to a shell. `candidates` already covers install prefixes.
+#[cfg(windows)]
 fn command() -> Option<Command> {
-    if let Some(path) = binary() {
-        return Some(Command::new(path));
-    }
-    // A launcher on PATH works everywhere except Windows, where the shim is a
-    // `.cmd` and must be run through cmd.exe. Only reached when the package is
-    // installed outside the paths above.
-    #[cfg(windows)]
-    {
-        let mut cmd = Command::new("cmd");
-        cmd.args(["/C", "agent-desktop"]);
-        Some(cmd)
-    }
-    #[cfg(not(windows))]
-    {
-        Some(Command::new("agent-desktop"))
-    }
+    binary().map(Command::new)
+}
+
+#[cfg(not(windows))]
+fn command() -> Option<Command> {
+    // Unix execs a PATH launcher directly through its shebang; no shell is
+    // involved, so the launcher is safe to use when the binary is elsewhere.
+    Some(match binary() {
+        Some(path) => Command::new(path),
+        None => Command::new("agent-desktop"),
+    })
 }
 
 pub fn run(args: &[String]) -> Result<String, String> {

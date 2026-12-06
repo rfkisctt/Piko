@@ -9,37 +9,17 @@
 //! the glass kit sits on top of.
 //!
 //! Only the notch rectangle is ever read back, and nothing runs while the panel
-//! is closed. With "show in screen capture" off, the window is excluded from
-//! capture and Desktop Duplication reads the real desktop behind it. With the
-//! switch on, the window stays visible to screenshots, and a magnifier that
-//! filters this window out supplies the same live backdrop — Desktop
-//! Duplication would otherwise photograph the notch and the glass would freeze
-//! on that feedback frame.
+//! is closed. The notch is excluded from capture, so Desktop Duplication reads
+//! the real desktop behind it.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use windows::core::{w, BOOL, Interface};
-use windows::Win32::Foundation::{HWND, POINT, RECT};
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
-use windows::Win32::Graphics::Imaging::GUID_WICPixelFormat32bppBGRA;
-use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
-use windows::Win32::UI::Magnification::{
-    MagInitialize, MagSetImageScalingCallback, MagSetWindowFilterList, MagSetWindowSource,
-    MagSetWindowTransform, MagUninitialize, MAGIMAGEHEADER, MAGTRANSFORM, MW_FILTERMODE_EXCLUDE,
-    WC_MAGNIFIER,
-};
-use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, DispatchMessageW, GetClassNameW, GetWindow, GetWindowLongW,
-    GetWindowRect, GetWindowTextW, IsIconic, IsWindowVisible, PeekMessageW, SetWindowPos,
-    SystemParametersInfoW, TranslateMessage, GWL_EXSTYLE, GW_HWNDNEXT, HWND_BOTTOM, MSG,
-    PM_REMOVE, SPI_GETDESKWALLPAPER, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    WS_CHILD, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_VISIBLE,
-};
+use windows::core::Interface;
+use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0,
 };
@@ -56,9 +36,7 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, ClientToScreen, CreateCompatibleBitmap,
     CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits,
-    GetMonitorInfoW, GetSysColor, InvalidateRect, MonitorFromWindow, ReleaseDC, SRCCOPY,
-    SelectObject, SetDIBits, UpdateWindow, COLOR_DESKTOP, HRGN, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST,
+    ReleaseDC, SRCCOPY, SelectObject,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 
@@ -111,14 +89,8 @@ struct Shared {
     shared_ring: Mutex<Option<SharedRing>>,
     frame_seq: AtomicU32,
     visible: AtomicBool,
-    capturable: AtomicBool,
-    /// When true (Desktop Clock), never hide the window from capture (so the
-    /// Notch can refract the Clock) and composite only windows strictly below it
-    /// in Z-order (so upper windows / Notch never bleed into Clock glass).
-    below_only: AtomicBool,
     /// Drop the cached desktop and rebuild duplication before the next read.
-    /// Set when the window goes from "in screenshots" back to excluded, so the
-    /// first published frame is the desktop behind Piko rather than Piko itself.
+    /// Set when the window becomes visible, so the first frame is fresh.
     dxgi_reset: AtomicBool,
     /// Force an immediate frame publish on the next capture iteration.
     force_next: AtomicBool,
@@ -138,8 +110,6 @@ impl Shared {
             shared_ring: Mutex::new(None),
             frame_seq: AtomicU32::new(0),
             visible: AtomicBool::new(false),
-            capturable: AtomicBool::new(false),
-            below_only: AtomicBool::new(false),
             dxgi_reset: AtomicBool::new(false),
             force_next: AtomicBool::new(true),
             started: AtomicBool::new(false),
@@ -149,11 +119,7 @@ impl Shared {
     }
 }
 
-// One lens per window. The notch owns the strip at the top of the screen and
-// the Desktop Clock owns its own rectangle somewhere else on the desktop; each
-// needs its own capture thread, region and frame, because the magnifier source
-// and the DXGI crop are per window. Keyed by HWND so the Tauri commands stay
-// thin — the page only says "this window".
+// One lens for the notch, keyed by HWND so the Tauri commands stay thin.
 static WINDOWS: OnceLock<Mutex<HashMap<isize, Arc<Shared>>>> = OnceLock::new();
 
 fn windows() -> &'static Mutex<HashMap<isize, Arc<Shared>>> {
@@ -192,6 +158,7 @@ fn start(hwnd: isize) {
     if shared.started.swap(true, Ordering::SeqCst) {
         return;
     }
+    prewarm_wallpaper(hwnd);
     let running = shared.clone();
     let spawned = std::thread::Builder::new()
         .name("piko-glass".into())
@@ -206,50 +173,13 @@ pub fn set_visible(hwnd: isize, visible: bool) {
     let shared = shared_for(hwnd);
     shared.visible.store(visible, Ordering::Relaxed);
     let window = HWND(hwnd as *mut std::ffi::c_void);
-    let capturable = shared.capturable.load(Ordering::Relaxed);
-    let below_only = shared.below_only.load(Ordering::Relaxed);
-    // Excluded windows are invisible to Desktop Duplication, which is what
-    // makes the Notch's live glass possible. `below_only` windows (Desktop
-    // Clock) never use WDA_EXCLUDEFROMCAPTURE so Notch sees them.
-    exclude_from_capture(window, !capturable && !below_only);
+    exclude_from_capture(window, false);
     if visible {
         shared.force_next.store(true, Ordering::Relaxed);
-        if !capturable && !below_only {
-            shared.dxgi_reset.store(true, Ordering::Relaxed);
-        }
+        shared.dxgi_reset.store(true, Ordering::Relaxed);
         wake_capture(&shared);
     } else {
         *shared.frame.lock().unwrap() = None;
-    }
-}
-
-pub fn set_capturable(hwnd: isize, capturable: bool) {
-    start(hwnd);
-    let shared = shared_for(hwnd);
-    let prev = shared.capturable.swap(capturable, Ordering::Relaxed);
-    if prev == capturable {
-        return;
-    }
-    let window = HWND(hwnd as *mut std::ffi::c_void);
-    let below_only = shared.below_only.load(Ordering::Relaxed);
-    exclude_from_capture(window, !capturable && !below_only);
-    shared.force_next.store(true, Ordering::Relaxed);
-    if !capturable && !below_only {
-        shared.dxgi_reset.store(true, Ordering::Relaxed);
-    }
-    wake_capture(&shared);
-}
-
-pub fn set_below_only(hwnd: isize, below_only: bool) {
-    start(hwnd);
-    let shared = shared_for(hwnd);
-    let prev = shared.below_only.swap(below_only, Ordering::Relaxed);
-    let window = HWND(hwnd as *mut std::ffi::c_void);
-    let capturable = shared.capturable.load(Ordering::Relaxed);
-    exclude_from_capture(window, !capturable && !below_only);
-    if prev != below_only {
-        shared.force_next.store(true, Ordering::Relaxed);
-        wake_capture(&shared);
     }
 }
 
@@ -267,6 +197,7 @@ pub fn set_region(hwnd: isize, x: f32, y: f32, width: f32, height: f32) {
     if *guard != region {
         *guard = region;
         drop(guard);
+        shared.force_next.store(true, Ordering::Relaxed);
         wake_capture(&shared);
     }
 }
@@ -296,30 +227,16 @@ fn run(shared: Arc<Shared>) {
         return;
     }
 
-    let mut capture = match Capture::new(hwnd) {
-        Ok(capture) => Some(capture),
-        Err(error) => {
-            eprintln!("piko: DXGI liquid glass capture unavailable, using GDI fallback: {error}");
-            None
-        }
-    };
-    let mut behind: Option<BehindSampler> = None;
-    let mut mag_started_at: Option<Instant> = None;
-    let mut mag_down_until = Instant::now();
     let mut gdi_last = Instant::now() - Duration::from_secs(1);
     let mut last_gdi_hash: Option<u64> = None;
-    let mut wallpaper = WallpaperCache::default();
+    let mut bufs = CaptureBuffers::default();
 
     loop {
         if shared.closed.load(Ordering::Relaxed) {
             break;
         }
         if !shared.visible.load(Ordering::Relaxed) {
-            // The panel is closed. Drop the magnifier so the next open starts
-            // from a fresh source rectangle instead of a frame that went stale
-            // while the notch was hidden.
-            behind = None;
-            mag_started_at = None;
+            last_gdi_hash = None;
             let (lock, cvar) = &shared.wake;
             let guard = lock.lock().unwrap();
             let _ = cvar.wait_timeout(guard, Duration::from_millis(50)).unwrap();
@@ -333,157 +250,19 @@ fn run(shared: Arc<Shared>) {
             continue;
         }
         let ring = *shared.shared_ring.lock().unwrap();
-        let below_only = shared.below_only.load(Ordering::Relaxed);
-        let capturable = shared.capturable.load(Ordering::Relaxed);
 
-        if below_only {
-            // Strictly-below-HWND capture for Desktop Clock: never hides Clock
-            // from screenshots/Notch (WDA_NONE) and never captures Notch or any
-            // window sitting above the Clock.
-            behind = None;
-            mag_started_at = None;
-            let need_force = shared.force_next.load(Ordering::Relaxed);
-            if need_force || gdi_last.elapsed() >= Duration::from_millis(66) {
-                gdi_last = Instant::now();
-                if let Some(pixels) =
-                    capture_below_window_bgra(hwnd, x, y, width, height, &mut wallpaper)
-                {
-                    let hash = hash_bgra(&pixels, width, height);
-                    if need_force || last_gdi_hash != Some(hash) {
-                        last_gdi_hash = Some(hash);
-                        shared.force_next.store(false, Ordering::Relaxed);
-                        if let Some(frame) =
-                            publish_bgra(width, height, &pixels, ring, &shared.frame_seq)
-                        {
-                            *shared.frame.lock().unwrap() = Some(Arc::new(frame));
-                        }
-                    } else {
-                        shared.force_next.store(false, Ordering::Relaxed);
-                    }
-                }
-            }
-            let (lock, cvar) = &shared.wake;
-            let guard = lock.lock().unwrap();
-            let _ = cvar.wait_timeout(guard, Duration::from_millis(32)).unwrap();
-            continue;
-        }
-
-        if capturable {
-            // Sample the desktop with this window filtered out, so the lens
-            // stays live and does not refract a picture of itself. The notch
-            // window itself stays in screenshots and recordings.
-            if behind.is_none() && Instant::now() >= mag_down_until {
-                match BehindSampler::new(hwnd, x, y, width, height) {
-                    Ok(sampler) => {
-                        behind = Some(sampler);
-                        mag_started_at = Some(Instant::now());
-                    }
-                    Err(error) => {
-                        eprintln!("piko: live glass while capturing is unavailable: {error}");
-                        mag_down_until = Instant::now() + Duration::from_secs(10);
-                    }
-                }
-            }
-            if let Some(sampler) = behind.as_mut() {
-                match sampler.sample(hwnd, x, y, width, height) {
-                    Ok(Some(pixels)) => {
-                        if let Some(frame) =
-                            publish_bgra(width, height, &pixels, ring, &shared.frame_seq)
-                        {
-                            *shared.frame.lock().unwrap() = Some(Arc::new(frame));
-                        }
-                    }
-                    Ok(None) => {
-                        if sampler.seen == 0
-                            && mag_started_at
-                                .map(|t| t.elapsed() >= Duration::from_millis(220))
-                                .unwrap_or(false)
-                        {
-                            behind = None;
-                            mag_started_at = None;
-                            mag_down_until = Instant::now() + Duration::from_secs(30);
-                        }
-                    }
-                    Err(error) => {
-                        eprintln!("piko: live glass while capturing stopped: {error}");
-                        behind = None;
-                        mag_started_at = None;
-                        mag_down_until = Instant::now() + Duration::from_secs(10);
-                    }
-                }
-            }
-            if behind.is_some() {
-                let (lock, cvar) = &shared.wake;
-                let guard = lock.lock().unwrap();
-                let _ = cvar.wait_timeout(guard, Duration::from_millis(16)).unwrap();
-                continue;
-            }
-            // Magnifier unavailable while `capturable` is on: composite strictly
-            // below Notch so Notch stays in screenshots and never hides itself.
-            let need_force = shared.force_next.load(Ordering::Relaxed);
-            if need_force || gdi_last.elapsed() >= Duration::from_millis(66) {
-                gdi_last = Instant::now();
-                if let Some(pixels) =
-                    capture_below_window_bgra(hwnd, x, y, width, height, &mut wallpaper)
-                {
-                    let hash = hash_bgra(&pixels, width, height);
-                    if need_force || last_gdi_hash != Some(hash) {
-                        last_gdi_hash = Some(hash);
-                        shared.force_next.store(false, Ordering::Relaxed);
-                        if let Some(frame) =
-                            publish_bgra(width, height, &pixels, ring, &shared.frame_seq)
-                        {
-                            *shared.frame.lock().unwrap() = Some(Arc::new(frame));
-                        }
-                    } else {
-                        shared.force_next.store(false, Ordering::Relaxed);
-                    }
-                }
-            }
-            let (lock, cvar) = &shared.wake;
-            let guard = lock.lock().unwrap();
-            let _ = cvar.wait_timeout(guard, Duration::from_millis(32)).unwrap();
-            continue;
-        } else {
-            // The switch is off: Desktop Duplication sees the desktop because
-            // this window is excluded, so the magnifier only costs frames.
-            behind = None;
-            mag_started_at = None;
-        }
-
-        if shared.dxgi_reset.swap(false, Ordering::Relaxed) {
-            std::thread::sleep(Duration::from_millis(25));
-            if let Some(cap) = capture.as_mut() {
-                cap.desktop = None;
-                cap.last_region = (0, 0, 0, 0);
-                let _ = cap.attach();
-            }
-        }
-
-        let mut published = false;
-        if let Some(cap) = capture.as_mut() {
-            published = sample_dxgi(&shared, cap, x, y, width, height, ring);
-        }
-
-        // If DXGI has not yielded a frame yet (e.g., static desktop after
-        // reopen, or DXGI unavailable on hybrid GPU), seed immediately with GDI
-        // BitBlt so the notch and clock never stall in solid fallback.
         let need_force = shared.force_next.load(Ordering::Relaxed);
-        let need_seed = need_force
-            || capture.as_ref().map(|c| c.desktop.is_none()).unwrap_or(true);
-        let gdi_interval = if capture.is_none() {
-            Duration::from_millis(66)
-        } else {
-            Duration::from_millis(32)
-        };
-        if !published && need_seed && (need_force || gdi_last.elapsed() >= gdi_interval) {
+        let interval = Duration::from_millis(16);
+        if need_force || gdi_last.elapsed() >= interval {
             gdi_last = Instant::now();
-            if let Some(pixels) = capture_gdi_bgra(hwnd, x, y, width, height) {
-                let hash = hash_bgra(&pixels, width, height);
+            if capture_behind_notch_bgra(hwnd, x, y, width, height, &mut bufs) {
+                let hash = hash_bgra(&bufs.pixels, width, height);
                 if need_force || last_gdi_hash != Some(hash) {
                     last_gdi_hash = Some(hash);
                     shared.force_next.store(false, Ordering::Relaxed);
-                    if let Some(frame) = publish_bgra(width, height, &pixels, ring, &shared.frame_seq) {
+                    if let Some(frame) =
+                        publish_bgra(width, height, &bufs.pixels, ring, &shared.frame_seq)
+                    {
                         *shared.frame.lock().unwrap() = Some(Arc::new(frame));
                     }
                 } else {
@@ -491,15 +270,10 @@ fn run(shared: Arc<Shared>) {
                 }
             }
         }
-        if capture.is_none() {
-            let (lock, cvar) = &shared.wake;
-            let guard = lock.lock().unwrap();
-            let _ = cvar.wait_timeout(guard, Duration::from_millis(32)).unwrap();
-        }
+        let (lock, cvar) = &shared.wake;
+        let guard = lock.lock().unwrap();
+        let _ = cvar.wait_timeout(guard, Duration::from_millis(8)).unwrap();
     }
-
-    drop(behind);
-    drop(capture);
     // Only remove the entry if it is still the one this thread was started for:
     // the window may have been rebuilt under the same label, and that capture is
     // a different instance with its own thread.
@@ -513,6 +287,7 @@ fn run(shared: Arc<Shared>) {
     }
 }
 
+#[allow(dead_code)]
 fn sample_dxgi(
     shared: &Shared,
     capture: &mut Capture,
@@ -554,284 +329,492 @@ fn hash_bgra(pixels: &[u8], width: u32, height: u32) -> u64 {
     h
 }
 
-#[derive(Default)]
+/// Cached desktop wallpaper in monitor-sized BGRA so empty desktop areas behind
+/// the notch always refract the real wallpaper (PrintWindow on Progman/WorkerW
+/// returns black on Windows 10/11).
 struct WallpaperCache {
     path: String,
-    checked_at: Option<Instant>,
-    mon_rect: (i32, i32, u32, u32),
+    width: i32,
+    height: i32,
     bgra: Vec<u8>,
 }
 
-fn current_wallpaper_path() -> String {
-    let mut buf = [0u16; 520];
+static WALLPAPER_CACHE: OnceLock<Mutex<Option<WallpaperCache>>> = OnceLock::new();
+
+fn current_wallpaper_path() -> Option<String> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SPI_GETDESKWALLPAPER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    };
+    let mut buf = [0u16; 512];
     let ok = unsafe {
         SystemParametersInfoW(
             SPI_GETDESKWALLPAPER,
             buf.len() as u32,
             Some(buf.as_mut_ptr() as *mut c_void),
-            Default::default(),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
         )
     };
     if ok.is_err() {
-        return String::new();
-    }
-    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-    String::from_utf16_lossy(&buf[..end])
-}
-
-fn monitor_rect_for(hwnd: HWND) -> (i32, i32, u32, u32) {
-    unsafe {
-        let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-        if !mon.0.is_null() {
-            let mut info = MONITORINFO {
-                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            if GetMonitorInfoW(mon, &mut info).as_bool() {
-                let r = info.rcMonitor;
-                return (
-                    r.left,
-                    r.top,
-                    (r.right - r.left).max(1) as u32,
-                    (r.bottom - r.top).max(1) as u32,
-                );
-            }
-        }
-    }
-    (0, 0, 1920, 1080)
-}
-
-fn ensure_wallpaper_cache<'a>(cache: &'a mut WallpaperCache, mon_rect: (i32, i32, u32, u32)) -> &'a [u8] {
-    let (_, _, mon_w, mon_h) = mon_rect;
-    let should_check = cache
-        .checked_at
-        .map(|t| t.elapsed() >= Duration::from_secs(2))
-        .unwrap_or(true);
-    let path = if should_check {
-        cache.checked_at = Some(Instant::now());
-        current_wallpaper_path()
-    } else {
-        cache.path.clone()
-    };
-
-    if cache.bgra.len() == (mon_w as usize * mon_h as usize * 4) && cache.mon_rect == mon_rect && cache.path == path {
-        return &cache.bgra;
-    }
-
-    cache.path = path.clone();
-    cache.mon_rect = mon_rect;
-    let total = (mon_w as usize).saturating_mul(mon_h as usize).saturating_mul(4);
-    cache.bgra.resize(total, 0);
-
-    if !path.is_empty() {
-        if let Ok(reader) = image::ImageReader::open(&path) {
-            if let Ok(img) = reader.decode() {
-                let (iw, ih) = (img.width().max(1), img.height().max(1));
-                let target_ratio = mon_w as f64 / mon_h as f64;
-                let src_ratio = iw as f64 / ih as f64;
-                let (crop_x, crop_y, crop_w, crop_h) = if src_ratio > target_ratio {
-                    let cw = ((ih as f64 * target_ratio).round() as u32).clamp(1, iw);
-                    ((iw - cw) / 2, 0, cw, ih)
-                } else {
-                    let ch = ((iw as f64 / target_ratio).round() as u32).clamp(1, ih);
-                    (0, (ih - ch) / 2, iw, ch)
-                };
-                let cropped = img.crop_imm(crop_x, crop_y, crop_w, crop_h);
-                let resized = cropped.resize_exact(
-                    mon_w,
-                    mon_h,
-                    image::imageops::FilterType::Triangle,
-                );
-                let rgba = resized.to_rgba8();
-                let src = rgba.as_raw();
-                for i in 0..(mon_w as usize * mon_h as usize) {
-                    let s = i * 4;
-                    cache.bgra[s] = src[s + 2];
-                    cache.bgra[s + 1] = src[s + 1];
-                    cache.bgra[s + 2] = src[s];
-                    cache.bgra[s + 3] = 255;
-                }
-                return &cache.bgra;
-            }
-        }
-    }
-
-    // Fallback to Windows desktop background color if no wallpaper image decodes.
-    let sys_col = unsafe { GetSysColor(COLOR_DESKTOP) };
-    let r = (sys_col & 0xff) as u8;
-    let g = ((sys_col >> 8) & 0xff) as u8;
-    let b = ((sys_col >> 16) & 0xff) as u8;
-    for chunk in cache.bgra.chunks_exact_mut(4) {
-        chunk[0] = b;
-        chunk[1] = g;
-        chunk[2] = r;
-        chunk[3] = 255;
-    }
-    &cache.bgra
-}
-
-fn window_class_is_shell_or_skip(win: HWND) -> bool {
-    let mut cls = [0u16; 64];
-    let len = unsafe { GetClassNameW(win, &mut cls) } as usize;
-    let class_name = String::from_utf16_lossy(&cls[..len]);
-    if matches!(
-        class_name.as_str(),
-        "Progman"
-            | "WorkerW"
-            | "Shell_TrayWnd"
-            | "Shell_SecondaryTrayWnd"
-            | "Windows.UI.Core.CoreWindow"
-            | "EdgeUiInputTopWndClass"
-            | "SysShadow"
-            | "TaskManagerWindow"
-    ) {
-        return true;
-    }
-    let mut title = [0u16; 64];
-    let tlen = unsafe { GetWindowTextW(win, &mut title) } as usize;
-    let title_str = String::from_utf16_lossy(&title[..tlen]);
-    if title_str == "Piko Aura" {
-        return true;
-    }
-    let ex = unsafe { GetWindowLongW(win, GWL_EXSTYLE) } as u32;
-    let is_click_through_layered =
-        (ex & WS_EX_LAYERED.0 != 0) && (ex & WS_EX_TRANSPARENT.0 != 0) && (ex & WS_EX_TOOLWINDOW.0 != 0);
-    // Skip non-Piko click-through layered overlays (e.g. invisible HUD helpers);
-    // keep Piko's visible Notch/Clock windows if they appear below in Z-order.
-    if is_click_through_layered && !title_str.starts_with("Piko") {
-        return true;
-    }
-    false
-}
-
-fn visible_window_rect(win: HWND) -> Option<RECT> {
-    let mut rect = RECT::default();
-    let dwm_ok = unsafe {
-        DwmGetWindowAttribute(
-            win,
-            DWMWA_EXTENDED_FRAME_BOUNDS,
-            &mut rect as *mut RECT as *mut c_void,
-            std::mem::size_of::<RECT>() as u32,
-        )
-    };
-    if dwm_ok.is_err() {
-        unsafe {
-            GetWindowRect(win, &mut rect).ok()?;
-        }
-    }
-    if rect.right <= rect.left || rect.bottom <= rect.top {
         return None;
     }
-    Some(rect)
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let path = String::from_utf16_lossy(&buf[..len]).trim().to_string();
+    if path.is_empty() { None } else { Some(path) }
 }
 
-/// Composites strictly the wallpaper + visible windows *below* `hwnd` in Win32
-/// Z-order (`GW_HWNDNEXT`). Never captures `hwnd` itself (so no `WDA_EXCLUDEFROMCAPTURE`
-/// hiding from Notch is needed) and never leaks windows sitting above `hwnd`.
-fn capture_below_window_bgra(
-    hwnd: HWND,
+static WALLPAPER_LOADING: AtomicBool = AtomicBool::new(false);
+
+fn ensure_wallpaper_loaded(mon_w: i32, mon_h: i32) {
+    if mon_w <= 0 || mon_h <= 0 {
+        return;
+    }
+    if WALLPAPER_LOADING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("piko-wallpaper".into())
+        .spawn(move || {
+            struct ResetGuard;
+            impl Drop for ResetGuard {
+                fn drop(&mut self) {
+                    WALLPAPER_LOADING.store(false, Ordering::SeqCst);
+                }
+            }
+            let _reset = ResetGuard;
+            let Some(path) = current_wallpaper_path() else {
+                return;
+            };
+            let cache_lock = WALLPAPER_CACHE.get_or_init(|| Mutex::new(None));
+            {
+                let guard = cache_lock.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(c) = guard.as_ref() {
+                    if c.path == path && c.width == mon_w && c.height == mon_h {
+                        return;
+                    }
+                }
+            }
+            let decode = |p: &str| -> Option<image::DynamicImage> {
+                image::ImageReader::open(p)
+                    .ok()?
+                    .with_guessed_format()
+                    .ok()?
+                    .decode()
+                    .ok()
+            };
+            let Some(img) = decode(&path).or_else(|| {
+                let appdata = std::env::var("APPDATA").ok()?;
+                let transcoded =
+                    format!("{}\\Microsoft\\Windows\\Themes\\TranscodedWallpaper", appdata);
+                decode(&transcoded)
+            }) else {
+                return;
+            };
+            let (iw, ih) = (img.width() as f64, img.height() as f64);
+            let scale = (mon_w as f64 / iw).max(mon_h as f64 / ih);
+            let rw = (iw * scale).round().max(1.0) as u32;
+            let rh = (ih * scale).round().max(1.0) as u32;
+            let filter = if iw > 2560.0 || ih > 2560.0 {
+                image::imageops::FilterType::Nearest
+            } else {
+                image::imageops::FilterType::Triangle
+            };
+            let resized = img.resize_exact(rw, rh, filter);
+            let rgba = resized.to_rgba8();
+            let ox = ((rw as i32 - mon_w) / 2).max(0) as u32;
+            let oy = ((rh as i32 - mon_h) / 2).max(0) as u32;
+            let mut bgra = vec![0u8; (mon_w as usize) * (mon_h as usize) * 4];
+            for row in 0..mon_h as u32 {
+                for col in 0..mon_w as u32 {
+                    let px = rgba.get_pixel((col + ox).min(rw - 1), (row + oy).min(rh - 1));
+                    let idx = ((row as usize) * (mon_w as usize) + (col as usize)) * 4;
+                    bgra[idx] = px[2];
+                    bgra[idx + 1] = px[1];
+                    bgra[idx + 2] = px[0];
+                    bgra[idx + 3] = 255;
+                }
+            }
+            let mut guard = cache_lock.lock().unwrap_or_else(|p| p.into_inner());
+            *guard = Some(WallpaperCache {
+                path,
+                width: mon_w,
+                height: mon_h,
+                bgra,
+            });
+        });
+}
+
+fn prewarm_wallpaper(hwnd: isize) {
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+    };
+    let window = HWND(hwnd as *mut c_void);
+    let mut mi = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let (mon_w, mon_h) = unsafe {
+        let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY);
+        if GetMonitorInfoW(monitor, &mut mi).as_bool() {
+            (
+                mi.rcMonitor.right - mi.rcMonitor.left,
+                mi.rcMonitor.bottom - mi.rcMonitor.top,
+            )
+        } else {
+            (1920, 1080)
+        }
+    };
+    ensure_wallpaper_loaded(mon_w, mon_h);
+}
+
+fn wallpaper_bgra_region(
+    mon_left: i32,
+    mon_top: i32,
+    mon_w: i32,
+    mon_h: i32,
+    src_x: i32,
+    src_y: i32,
+    w: i32,
+    h: i32,
+) -> Option<Vec<u8>> {
+    if mon_w <= 0 || mon_h <= 0 || w <= 0 || h <= 0 {
+        return None;
+    }
+    let cache_lock = WALLPAPER_CACHE.get_or_init(|| Mutex::new(None));
+    let guard = cache_lock.try_lock().ok()?;
+    let Some(cached) = guard.as_ref() else {
+        drop(guard);
+        ensure_wallpaper_loaded(mon_w, mon_h);
+        return None;
+    };
+    if cached.width != mon_w || cached.height != mon_h {
+        ensure_wallpaper_loaded(mon_w, mon_h);
+    }
+    let mut out = vec![0u8; (w as usize) * (h as usize) * 4];
+    for row in 0..h {
+        let wy = src_y - mon_top + row;
+        if wy < 0 || wy >= mon_h {
+            continue;
+        }
+        for col in 0..w {
+            let wx = src_x - mon_left + col;
+            if wx < 0 || wx >= mon_w {
+                continue;
+            }
+            let s_idx = ((wy as usize) * (mon_w as usize) + (wx as usize)) * 4;
+            let d_idx = ((row as usize) * (w as usize) + (col as usize)) * 4;
+            out[d_idx..d_idx + 4].copy_from_slice(&cached.bgra[s_idx..s_idx + 4]);
+        }
+    }
+    Some(out)
+}
+
+struct CaptureBuffers {
+    out_dc: windows::Win32::Graphics::Gdi::HDC,
+    out_bmp: windows::Win32::Graphics::Gdi::HBITMAP,
+    out_size: (i32, i32),
+    scratch_dc: windows::Win32::Graphics::Gdi::HDC,
+    scratch_bmp: windows::Win32::Graphics::Gdi::HBITMAP,
+    scratch_size: (i32, i32),
+    pixels: Vec<u8>,
+}
+
+impl Default for CaptureBuffers {
+    fn default() -> Self {
+        Self {
+            out_dc: windows::Win32::Graphics::Gdi::HDC::default(),
+            out_bmp: windows::Win32::Graphics::Gdi::HBITMAP::default(),
+            out_size: (0, 0),
+            scratch_dc: windows::Win32::Graphics::Gdi::HDC::default(),
+            scratch_bmp: windows::Win32::Graphics::Gdi::HBITMAP::default(),
+            scratch_size: (0, 0),
+            pixels: Vec::new(),
+        }
+    }
+}
+
+impl Drop for CaptureBuffers {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.out_bmp.0.is_null() {
+                let _ = DeleteObject(self.out_bmp.into());
+            }
+            if !self.out_dc.0.is_null() {
+                let _ = DeleteDC(self.out_dc);
+            }
+            if !self.scratch_bmp.0.is_null() {
+                let _ = DeleteObject(self.scratch_bmp.into());
+            }
+            if !self.scratch_dc.0.is_null() {
+                let _ = DeleteDC(self.scratch_dc);
+            }
+        }
+    }
+}
+
+/// Composites the desktop wallpaper and all visible windows strictly below
+/// `notch_hwnd` in Z-order using `PrintWindow(PW_RENDERFULLCONTENT)`, so the
+/// notch itself is never captured into its own Liquid Glass lens even when
+/// `WDA_EXCLUDEFROMCAPTURE` is off (keeping the notch visible in screenshots
+/// and screen recordings).
+fn capture_behind_notch_bgra(
+    notch_hwnd: HWND,
     x: u32,
     y: u32,
     width: u32,
     height: u32,
-    wallpaper: &mut WallpaperCache,
-) -> Option<Vec<u8>> {
-    if width == 0 || height == 0 {
-        return None;
+    bufs: &mut CaptureBuffers,
+) -> bool {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Dwm::{
+        DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+    };
+    use windows::Win32::Graphics::Gdi::{
+        CreateSolidBrush, FillRect, GetMonitorInfoW, MonitorFromWindow, SetDIBitsToDevice, HDC,
+        MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetLayeredWindowAttributes, GetShellWindow, GetWindow, GetWindowLongW,
+        GetWindowRect, IsIconic, IsWindowVisible, GWL_EXSTYLE, GW_HWNDNEXT, LWA_ALPHA,
+        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    };
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn PrintWindow(hwnd: HWND, hdc_blt: HDC, flags: u32) -> i32;
     }
-    let mon = monitor_rect_for(hwnd);
-    let (mon_x, mon_y, mon_w, mon_h) = mon;
-    let (origin_x, origin_y) = client_origin(hwnd);
+    const PW_RENDERFULLCONTENT: u32 = 2;
+
+    if width == 0 || height == 0 {
+        return false;
+    }
+    let (origin_x, origin_y) = client_origin(notch_hwnd);
     let src_x = origin_x.round() as i32 + x as i32;
     let src_y = origin_y.round() as i32 + y as i32;
-    let cap_right = src_x + width as i32;
-    let cap_bottom = src_y + height as i32;
+    let w = width as i32;
+    let h = height as i32;
+    let target_rect = RECT {
+        left: src_x,
+        top: src_y,
+        right: src_x + w,
+        bottom: src_y + h,
+    };
 
-    let wall = ensure_wallpaper_cache(wallpaper, mon);
-    let mut pixels = vec![0u8; (width as usize).saturating_mul(height as usize).saturating_mul(4)];
-    let wall_stride = mon_w as usize * 4;
-    let dst_stride = width as usize * 4;
-    for row in 0..height as usize {
-        let sy = (src_y + row as i32 - mon_y).clamp(0, mon_h as i32 - 1) as usize;
-        let dst_row = row * dst_stride;
-        let sx_start = src_x - mon_x;
-        let sx_end = sx_start + width as i32;
-        if sx_start >= 0 && sx_end <= mon_w as i32 {
-            let src_off = sy * wall_stride + sx_start as usize * 4;
-            pixels[dst_row..dst_row + dst_stride].copy_from_slice(&wall[src_off..src_off + dst_stride]);
-        } else {
-            for col in 0..width as usize {
-                let sx = (sx_start + col as i32).clamp(0, mon_w as i32 - 1) as usize;
-                let s_off = sy * wall_stride + sx * 4;
-                let d_off = dst_row + col * 4;
-                pixels[d_off..d_off + 4].copy_from_slice(&wall[s_off..s_off + 4]);
-            }
-        }
-    }
-
-    // Walk windows strictly BELOW `hwnd` in Z-order.
-    let mut below_windows: Vec<(HWND, RECT, i32, i32, i32, i32)> = Vec::new();
     unsafe {
-        let mut cur = GetWindow(hwnd, GW_HWNDNEXT).unwrap_or_default();
-        let mut steps = 0;
-        while !cur.0.is_null() && steps < 256 {
-            steps += 1;
-            if IsWindowVisible(cur).as_bool() && !IsIconic(cur).as_bool() {
-                let mut cloaked: u32 = 0;
-                let _ = DwmGetWindowAttribute(
-                    cur,
-                    DWMWA_CLOAKED,
-                    &mut cloaked as *mut u32 as *mut c_void,
-                    std::mem::size_of::<u32>() as u32,
-                );
-                if cloaked == 0 && !window_class_is_shell_or_skip(cur) {
-                    if let Some(rect) = visible_window_rect(cur) {
-                        let il = rect.left.max(src_x);
-                        let it = rect.top.max(src_y);
-                        let ir = rect.right.min(cap_right);
-                        let ib = rect.bottom.min(cap_bottom);
-                        if ir > il && ib > it {
-                            below_windows.push((cur, rect, il, it, ir, ib));
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let monitor = MonitorFromWindow(notch_hwnd, MONITOR_DEFAULTTOPRIMARY);
+        let (mon_left, mon_top, mon_w, mon_h) = if GetMonitorInfoW(monitor, &mut mi).as_bool() {
+            (
+                mi.rcMonitor.left,
+                mi.rcMonitor.top,
+                mi.rcMonitor.right - mi.rcMonitor.left,
+                mi.rcMonitor.bottom - mi.rcMonitor.top,
+            )
+        } else {
+            (0, 0, 1920, 1080)
+        };
+
+        let screen_dc = GetDC(None);
+        if screen_dc.0.is_null() {
+            return false;
+        }
+        if bufs.out_dc.0.is_null() {
+            bufs.out_dc = CreateCompatibleDC(Some(screen_dc));
+        }
+        if bufs.out_dc.0.is_null() {
+            let _ = ReleaseDC(None, screen_dc);
+            return false;
+        }
+        if bufs.out_size != (w, h) || bufs.out_bmp.0.is_null() {
+            if !bufs.out_bmp.0.is_null() {
+                let _ = DeleteObject(bufs.out_bmp.into());
+            }
+            bufs.out_bmp = CreateCompatibleBitmap(screen_dc, w, h);
+            bufs.out_size = if bufs.out_bmp.0.is_null() { (0, 0) } else { (w, h) };
+        }
+        if bufs.out_bmp.0.is_null() {
+            let _ = ReleaseDC(None, screen_dc);
+            return false;
+        }
+        let out_dc = bufs.out_dc;
+        let out_bmp = bufs.out_bmp;
+        let out_old = SelectObject(out_dc, out_bmp.into());
+        let bg_brush = CreateSolidBrush(windows::Win32::Foundation::COLORREF(0x00181414));
+        let fill_rect = RECT {
+            left: 0,
+            top: 0,
+            right: w,
+            bottom: h,
+        };
+        let _ = FillRect(out_dc, &fill_rect, bg_brush);
+        let _ = DeleteObject(bg_brush.into());
+
+        // Seed `out_dc` with the real desktop wallpaper first.
+        if let Some(wp) = wallpaper_bgra_region(mon_left, mon_top, mon_w, mon_h, src_x, src_y, w, h)
+        {
+            let wp_info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let _ = SetDIBitsToDevice(
+                out_dc,
+                0,
+                0,
+                width,
+                height,
+                0,
+                0,
+                0,
+                height,
+                wp.as_ptr() as *const c_void,
+                &wp_info,
+                DIB_RGB_COLORS,
+            );
+        }
+
+        let shell_hwnd = GetShellWindow();
+        let mut windows_below: Vec<(HWND, RECT)> = Vec::new();
+        let mut cur = GetWindow(notch_hwnd, GW_HWNDNEXT).ok();
+        while let Some(win_hwnd) = cur {
+            if win_hwnd != notch_hwnd
+                && win_hwnd != shell_hwnd
+                && IsWindowVisible(win_hwnd).as_bool()
+                && !IsIconic(win_hwnd).as_bool()
+            {
+                let ex_style = GetWindowLongW(win_hwnd, GWL_EXSTYLE) as u32;
+                let is_transparent_overlay = (ex_style & WS_EX_TRANSPARENT.0) != 0;
+                let is_tool_noactivate =
+                    (ex_style & WS_EX_TOOLWINDOW.0) != 0 && (ex_style & WS_EX_NOACTIVATE.0) != 0;
+                let mut zero_alpha = false;
+                if (ex_style & WS_EX_LAYERED.0) != 0 {
+                    let mut alpha = 255u8;
+                    let mut flags = Default::default();
+                    if GetLayeredWindowAttributes(win_hwnd, None, Some(&mut alpha), Some(&mut flags))
+                        .is_ok()
+                        && (flags.0 & LWA_ALPHA.0) != 0
+                        && alpha == 0
+                    {
+                        zero_alpha = true;
+                    }
+                }
+                if !is_transparent_overlay && !is_tool_noactivate && !zero_alpha {
+                    let mut cls = [0u16; 64];
+                    let cls_len = GetClassNameW(win_hwnd, &mut cls) as usize;
+                    let cls_name = String::from_utf16_lossy(&cls[..cls_len]);
+                    let is_shell_or_desktop = matches!(
+                        cls_name.as_str(),
+                        "Progman"
+                            | "WorkerW"
+                            | "Shell_TrayWnd"
+                            | "Shell_SecondaryTrayWnd"
+                            | "Windows.UI.Core.CoreWindow"
+                            | "ApplicationFrameInputSinkWindow"
+                            | "DummyDWMListenerWindow"
+                            | "ForegroundStaging"
+                            | "EdgeUiInputTopWndClass"
+                            | "NarratorHelperWindow"
+                    );
+                    if !is_shell_or_desktop {
+                        let mut cloaked = 0u32;
+                        let _ = DwmGetWindowAttribute(
+                            win_hwnd,
+                            DWMWA_CLOAKED,
+                            &mut cloaked as *mut u32 as *mut c_void,
+                            std::mem::size_of::<u32>() as u32,
+                        );
+                        if cloaked == 0 {
+                            let mut wr = RECT::default();
+                            let got_rect = DwmGetWindowAttribute(
+                                win_hwnd,
+                                DWMWA_EXTENDED_FRAME_BOUNDS,
+                                &mut wr as *mut RECT as *mut c_void,
+                                std::mem::size_of::<RECT>() as u32,
+                            )
+                            .is_ok()
+                                || GetWindowRect(win_hwnd, &mut wr).is_ok();
+                            if got_rect
+                                && wr.right > target_rect.left
+                                && wr.left < target_rect.right
+                                && wr.bottom > target_rect.top
+                                && wr.top < target_rect.bottom
+                            {
+                                windows_below.push((win_hwnd, wr));
+                            }
                         }
                     }
                 }
             }
-            cur = GetWindow(cur, GW_HWNDNEXT).unwrap_or_default();
+            cur = GetWindow(win_hwnd, GW_HWNDNEXT).ok();
         }
-    }
 
-    if below_windows.is_empty() {
-        return Some(pixels);
-    }
+        // Paint back-to-front into `out_dc`.
+        if bufs.scratch_dc.0.is_null() {
+            bufs.scratch_dc = CreateCompatibleDC(Some(screen_dc));
+        }
+        let scratch_dc = bufs.scratch_dc;
+        if !scratch_dc.0.is_null() {
+            for (win_hwnd, wr) in windows_below.into_iter().rev() {
+                let win_w = (wr.right - wr.left).max(1);
+                let win_h = (wr.bottom - wr.top).max(1);
+                if bufs.scratch_bmp.0.is_null()
+                    || bufs.scratch_size.0 < win_w
+                    || bufs.scratch_size.1 < win_h
+                {
+                    let new_w = bufs.scratch_size.0.max(win_w);
+                    let new_h = bufs.scratch_size.1.max(win_h);
+                    if !bufs.scratch_bmp.0.is_null() {
+                        let _ = DeleteObject(bufs.scratch_bmp.into());
+                    }
+                    bufs.scratch_bmp = CreateCompatibleBitmap(screen_dc, new_w, new_h);
+                    bufs.scratch_size = if bufs.scratch_bmp.0.is_null() {
+                        (0, 0)
+                    } else {
+                        (new_w, new_h)
+                    };
+                }
+                if bufs.scratch_bmp.0.is_null() {
+                    continue;
+                }
+                let scratch_old = SelectObject(scratch_dc, bufs.scratch_bmp.into());
+                if PrintWindow(win_hwnd, scratch_dc, PW_RENDERFULLCONTENT) != 0 {
+                    let inter_left = wr.left.max(target_rect.left);
+                    let inter_top = wr.top.max(target_rect.top);
+                    let inter_right = wr.right.min(target_rect.right);
+                    let inter_bottom = wr.bottom.min(target_rect.bottom);
+                    let cw = inter_right - inter_left;
+                    let ch = inter_bottom - inter_top;
+                    if cw > 0 && ch > 0 {
+                        let _ = BitBlt(
+                            out_dc,
+                            inter_left - target_rect.left,
+                            inter_top - target_rect.top,
+                            cw,
+                            ch,
+                            Some(scratch_dc),
+                            inter_left - wr.left,
+                            inter_top - wr.top,
+                            SRCCOPY,
+                        );
+                    }
+                }
+                let _ = SelectObject(scratch_dc, scratch_old);
+            }
+        }
 
-    // Paint windows strictly below `hwnd` bottom-to-top over the wallpaper base.
-    let w = width as i32;
-    let h = height as i32;
-    unsafe {
-        let screen_dc = GetDC(None);
-        if screen_dc.0.is_null() {
-            return Some(pixels);
+        let needed = (width as usize).saturating_mul(height as usize).saturating_mul(4);
+        if bufs.pixels.len() != needed {
+            bufs.pixels.resize(needed, 0);
         }
-        let dst_dc = CreateCompatibleDC(Some(screen_dc));
-        let win_dc = CreateCompatibleDC(Some(screen_dc));
-        if dst_dc.0.is_null() || win_dc.0.is_null() {
-            if !dst_dc.0.is_null() {
-                let _ = DeleteDC(dst_dc);
-            }
-            if !win_dc.0.is_null() {
-                let _ = DeleteDC(win_dc);
-            }
-            let _ = ReleaseDC(None, screen_dc);
-            return Some(pixels);
-        }
-        let dst_bmp = CreateCompatibleBitmap(screen_dc, w, h);
-        if dst_bmp.0.is_null() {
-            let _ = DeleteDC(win_dc);
-            let _ = DeleteDC(dst_dc);
-            let _ = ReleaseDC(None, screen_dc);
-            return Some(pixels);
-        }
-        let old_dst = SelectObject(dst_dc, dst_bmp.into());
         let mut info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -844,74 +827,24 @@ fn capture_below_window_bgra(
             },
             ..Default::default()
         };
-        let _ = SetDIBits(
-            Some(dst_dc),
-            dst_bmp,
-            0,
-            height,
-            pixels.as_ptr() as *const c_void,
-            &info,
-            DIB_RGB_COLORS,
-        );
-
-        for (win, w_rect, il, it, ir, ib) in below_windows.into_iter().rev() {
-            let mut full_rect = RECT::default();
-            if GetWindowRect(win, &mut full_rect).is_err() {
-                full_rect = w_rect;
-            }
-            let ww = (full_rect.right - full_rect.left).max(1);
-            let wh = (full_rect.bottom - full_rect.top).max(1);
-            if ww > 4096 || wh > 4096 {
-                continue;
-            }
-            let win_bmp = CreateCompatibleBitmap(screen_dc, ww, wh);
-            if win_bmp.0.is_null() {
-                continue;
-            }
-            let old_win = SelectObject(win_dc, win_bmp.into());
-            let printed = PrintWindow(win, win_dc, PRINT_WINDOW_FLAGS(2)).as_bool()
-                || PrintWindow(win, win_dc, PRINT_WINDOW_FLAGS(0)).as_bool();
-            if printed {
-                let _ = BitBlt(
-                    dst_dc,
-                    il - src_x,
-                    it - src_y,
-                    ir - il,
-                    ib - it,
-                    Some(win_dc),
-                    il - full_rect.left,
-                    it - full_rect.top,
-                    SRCCOPY,
-                );
-            }
-            let _ = SelectObject(win_dc, old_win);
-            let _ = DeleteObject(win_bmp.into());
-        }
-
         let rows = GetDIBits(
-            dst_dc,
-            dst_bmp,
+            out_dc,
+            out_bmp,
             0,
             height,
-            Some(pixels.as_mut_ptr() as *mut c_void),
+            Some(bufs.pixels.as_mut_ptr() as *mut c_void),
             &mut info,
             DIB_RGB_COLORS,
         );
-        let _ = SelectObject(dst_dc, old_dst);
-        let _ = DeleteObject(dst_bmp.into());
-        let _ = DeleteDC(win_dc);
-        let _ = DeleteDC(dst_dc);
+        let _ = SelectObject(out_dc, out_old);
         let _ = ReleaseDC(None, screen_dc);
-        if rows > 0 {
-            Some(pixels)
-        } else {
-            None
-        }
+        rows > 0
     }
 }
 
 /// Immediate GDI screen capture behind an excluded window, used when DXGI has
 /// not emitted a frame yet (static desktop) or on adapters without duplication.
+#[allow(dead_code)]
 fn capture_gdi_bgra(hwnd: HWND, x: u32, y: u32, width: u32, height: u32) -> Option<Vec<u8>> {
     if width == 0 || height == 0 {
         return None;
@@ -998,8 +931,8 @@ fn publish_bgra(
         let wrote = unsafe {
             ring.write_frame(seq, width, height, |dst| {
                 for line in 0..height as usize {
-                    // The magnifier hands back a tight buffer, so rows land at
-                    // `row_bytes` here rather than at a padded stride.
+                    // The capture buffer is tightly packed, so rows land at
+                    // `row_bytes` rather than a padded stride.
                     std::ptr::copy_nonoverlapping(
                         pixels.as_ptr().add(line * row_bytes),
                         dst.add(line * row_bytes),
@@ -1021,6 +954,7 @@ fn publish_bgra(
     Some(Frame { seq, payload })
 }
 
+#[allow(dead_code)]
 struct Capture {
     hwnd: HWND,
     device: ID3D11Device,
@@ -1038,6 +972,7 @@ struct Capture {
     output_size: (u32, u32),
 }
 
+#[allow(dead_code)]
 impl Capture {
     fn create_device(
         adapter: Option<&IDXGIAdapter>,
@@ -1407,315 +1342,6 @@ impl Capture {
 // The magnifier's scaling callback carries no user-data argument, so this has
 // to live in thread-local state on the thread that owns the magnifier window
 // — always the capture thread that pumps it.
-thread_local! {
-    static SAMPLE: RefCell<(Vec<u8>, u32)> = RefCell::new((Vec::new(), 0));
-}
-
-/// Sanity ceiling for a single magnifier frame. The notch is a strip along the
-/// top of the screen; anything larger than this is a corrupt header rather
-/// than a real rectangle.
-const MAX_SAMPLE_BYTES: usize = 64 * 1024 * 1024;
-
-/// Desktop pixels for the on state of "show in screen capture".
-///
-/// Desktop Duplication photographs every window, so while the notch is allowed
-/// into screenshots it would hand the glass a picture of the notch itself and
-/// the lens would then refract its own previous frame forever. The magnifier is
-/// the one capture path that can leave a single window out of the picture
-/// (`MagSetWindowFilterList`, `MW_FILTERMODE_EXCLUDE`), which keeps the
-/// backdrop live without taking the notch out of the user's screenshots.
-struct BehindSampler {
-    /// Created, pumped and destroyed entirely on the capture thread.
-    mag: HWND,
-    /// Client rectangle the magnifier covers, in device pixels.
-    window: (i32, i32, i32, i32),
-    /// Screen rectangle the magnifier samples. Always the same size as
-    /// `window`, so the two stay pixel for pixel identical.
-    source: (i32, i32, i32, i32),
-    /// Last frame `sample` handed out, so each one is published exactly once.
-    seen: u32,
-}
-
-impl BehindSampler {
-    fn new(parent: HWND, x: u32, y: u32, width: u32, height: u32) -> Result<Self, String> {
-        unsafe {
-            // Paired with the MagUninitialize in `Drop`. Every branch below
-            // tears down what it built before returning.
-            if !MagInitialize().as_bool() {
-                return Err("MagInitialize failed".into());
-            }
-            let mag = match create_magnifier(parent, x, y, width, height) {
-                Ok(mag) => mag,
-                Err(error) => {
-                    let _ = MagUninitialize();
-                    return Err(error);
-                }
-            };
-            // Drop whatever the previous sampler left behind: the panel has
-            // been closed since, so that frame is not the desktop behind the
-            // notch any more.
-            SAMPLE.with(|sample| {
-                let mut sample = sample.borrow_mut();
-                sample.0.clear();
-                sample.1 = 0;
-            });
-            let mut sampler = Self {
-                mag,
-                window: (0, 0, 0, 0),
-                source: (0, 0, 0, 0),
-                seen: 0,
-            };
-            if let Err(error) = sampler.place(parent, x, y, width, height) {
-                drop(sampler);
-                return Err(error);
-            }
-            Ok(sampler)
-        }
-    }
-
-    /// Moves the magnifier and its source rectangle together so they stay the
-    /// same size. Any scale at all would show as a doubled or blurred strip
-    /// wherever the page lets the magnifier through.
-    fn place(&mut self, parent: HWND, x: u32, y: u32, width: u32, height: u32) -> Result<(), String> {
-        let window = (x as i32, y as i32, width as i32, height as i32);
-        let (origin_x, origin_y) = client_origin(parent);
-        let left = origin_x.round() as i32 + window.0;
-        let top = origin_y.round() as i32 + window.1;
-        let source = (left, top, left + window.2, top + window.3);
-        unsafe {
-            if self.window != window {
-                SetWindowPos(
-                    self.mag,
-                    None,
-                    window.0,
-                    window.1,
-                    window.2,
-                    window.3,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                )
-                .map_err(|error| error.to_string())?;
-                self.window = window;
-            }
-            if self.source != source {
-                let rect = RECT {
-                    left: source.0,
-                    top: source.1,
-                    right: source.2,
-                    bottom: source.3,
-                };
-                if !MagSetWindowSource(self.mag, rect).as_bool() {
-                    return Err("magnifier cannot sample that rectangle".into());
-                }
-                self.source = source;
-            }
-        }
-        Ok(())
-    }
-
-    /// The newest desktop frame behind the notch, or `None` when nothing has
-    /// arrived since the previous call. Never blocks: `run` paces itself.
-    fn sample(
-        &mut self,
-        parent: HWND,
-        x: u32,
-        y: u32,
-        width: u32,
-        height: u32,
-    ) -> Result<Option<Vec<u8>>, String> {
-        self.place(parent, x, y, width, height)?;
-        unsafe {
-            // The magnifier lives on this thread and has no message loop of its
-            // own. Without this pump its window procedure never runs, and the
-            // scaling callback with it — the glass would simply never update.
-            pump_magnifier(self.mag);
-            let _ = InvalidateRect(Some(self.mag), None, false);
-            let _ = UpdateWindow(self.mag);
-            pump_magnifier(self.mag);
-        }
-        let seq = SAMPLE.with(|sample| sample.borrow().1);
-        if seq == self.seen {
-            return Ok(None);
-        }
-        let pixels = SAMPLE.with(|sample| sample.borrow().0.clone());
-        if pixels.is_empty() {
-            return Ok(None);
-        }
-        self.seen = seq;
-        Ok(Some(pixels))
-    }
-}
-
-impl Drop for BehindSampler {
-    fn drop(&mut self) {
-        unsafe {
-            // DestroyWindow has to run on the thread that created the window,
-            // and MagUninitialize pairs the MagInitialize in `new`.
-            let _ = DestroyWindow(self.mag);
-            let _ = MagUninitialize();
-        }
-    }
-}
-
-/// Creates the magnifier over the capture rectangle and wires it up: the notch
-/// is filtered out of its capture, the transform is identity, and every frame
-/// goes through `sample_scaling`.
-fn create_magnifier(parent: HWND, x: u32, y: u32, width: u32, height: u32) -> Result<HWND, String> {
-    unsafe {
-        let mag = CreateWindowExW(
-            // A tool window never appears in Alt-Tab, the transparent style
-            // lets the pointer fall through, and no-activate keeps it from
-            // ever taking focus away from the page.
-            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
-            WC_MAGNIFIER,
-            w!(""),
-            WS_CHILD | WS_VISIBLE,
-            x as i32,
-            y as i32,
-            width as i32,
-            height as i32,
-            Some(parent),
-            None,
-            None,
-            None,
-        )
-        .map_err(|error| format!("magnifier window: {error}"))?;
-
-        // Bottom of the parent's child list, so the webview paints over it.
-        // The only pixels it can show through are the ones where the page is
-        // transparent, and there it is painting an identical copy of the
-        // desktop that sits behind the notch anyway.
-        let _ = SetWindowPos(
-            mag,
-            Some(HWND_BOTTOM),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        );
-
-        // The whole reason this exists: read the screen with this window left
-        // out of the picture, so the backdrop stays live while the notch stays
-        // in the user's screenshots and recordings.
-        let mut exclude = [parent];
-        if !MagSetWindowFilterList(mag, MW_FILTERMODE_EXCLUDE, 1, exclude.as_mut_ptr()).as_bool() {
-            let _ = DestroyWindow(mag);
-            return Err("magnifier refused to filter the notch out of its capture".into());
-        }
-
-        let mut identity = MAGTRANSFORM::default();
-        identity.v = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
-        let _ = MagSetWindowTransform(mag, &mut identity);
-
-        if !MagSetImageScalingCallback(mag, Some(sample_scaling)).as_bool() {
-            let _ = DestroyWindow(mag);
-            return Err("magnifier rejected the frame callback".into());
-        }
-        Ok(mag)
-    }
-}
-
-/// Drains this thread's queue. The magnifier has no message loop of its own,
-/// so nothing about it runs until its messages are pulled.
-unsafe fn pump_magnifier(hwnd: HWND) {
-    let mut msg = MSG::default();
-    while PeekMessageW(&mut msg, Some(hwnd), 0, 0, PM_REMOVE).as_bool() {
-        let _ = TranslateMessage(&msg);
-        let _ = DispatchMessageW(&msg);
-    }
-}
-
-/// Keeps the frame for the glass and hands the window back the same pixels so
-/// it paints what it just read.
-///
-/// Returning `TRUE` means "I filled `destdata`", which is why the source is
-/// mirrored into the destination as well: otherwise the window would paint
-/// whatever happened to sit in that buffer, exactly where the page lets the
-/// magnifier show through.
-unsafe extern "system" fn sample_scaling(
-    _hwnd: HWND,
-    srcdata: *mut c_void,
-    srcheader: MAGIMAGEHEADER,
-    destdata: *mut c_void,
-    destheader: MAGIMAGEHEADER,
-    _unclipped: RECT,
-    _clipped: RECT,
-    _dirty: HRGN,
-) -> BOOL {
-    let src_row = srcheader.width as usize * 4;
-    let dst_row = destheader.width as usize * 4;
-    let sane = !srcdata.is_null()
-        && !destdata.is_null()
-        && srcheader.width > 0
-        && srcheader.height > 0
-        && destheader.width > 0
-        && destheader.height > 0
-        && srcheader.stride as usize >= src_row
-        && destheader.stride as usize >= dst_row;
-    if !sane {
-        // Hand the decision back to the magnifier rather than paint a buffer
-        // we refused to fill.
-        return BOOL(0);
-    }
-    let byte_len = match src_row.checked_mul(srcheader.height as usize) {
-        Some(total) if total > 0 => total,
-        _ => return BOOL(0),
-    };
-
-    // Keep the frame only in the byte order the WebGL shader expects; every
-    // other format is still mirrored so the window itself paints correctly.
-    if srcheader.format == GUID_WICPixelFormat32bppBGRA && byte_len <= MAX_SAMPLE_BYTES {
-        SAMPLE.with(|sample| {
-            let mut sample = sample.borrow_mut();
-            let (buffer, seq) = &mut *sample;
-            if buffer.len() != byte_len {
-                buffer.resize(byte_len, 0);
-            }
-            let src = srcdata as *const u8;
-            let stride = srcheader.stride as usize;
-            for line in 0..srcheader.height as usize {
-                std::ptr::copy_nonoverlapping(
-                    src.add(line * stride),
-                    buffer.as_mut_ptr().add(line * src_row),
-                    src_row,
-                );
-            }
-            *seq = seq.wrapping_add(1);
-        });
-    }
-
-    mirror_bgra(srcdata as *const u8, &srcheader, destdata as *mut u8, &destheader);
-    BOOL(1)
-}
-
-/// Copies the source image into the magnifier's destination buffer, nearest
-/// neighbour when the two differ in size. They are the same rectangle in
-/// practice, so this is a straight row copy.
-unsafe fn mirror_bgra(src: *const u8, src_header: &MAGIMAGEHEADER, dst: *mut u8, dst_header: &MAGIMAGEHEADER) {
-    if src_header.width == dst_header.width && src_header.height == dst_header.height {
-        let row = src_header.width as usize * 4;
-        for line in 0..src_header.height as usize {
-            std::ptr::copy_nonoverlapping(
-                src.add(line * src_header.stride as usize),
-                dst.add(line * dst_header.stride as usize),
-                row,
-            );
-        }
-        return;
-    }
-    for line in 0..dst_header.height as usize {
-        let src_line = line * src_header.height as usize / dst_header.height as usize;
-        for column in 0..dst_header.width as usize {
-            let src_column = column * src_header.width as usize / dst_header.width as usize;
-            std::ptr::copy_nonoverlapping(
-                src.add(src_line * src_header.stride as usize + src_column * 4),
-                dst.add(line * dst_header.stride as usize + column * 4),
-                4,
-            );
-        }
-    }
-}
-
 fn exclude_from_capture(hwnd: HWND, excluded: bool) {
     // Diagnostic escape hatch: with the window capturable it appears in a
     // screenshot, which is the only way to inspect the panel on a live desktop.

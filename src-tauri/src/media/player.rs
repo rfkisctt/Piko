@@ -119,7 +119,7 @@ pub fn start(app: AppHandle) -> MediaHandle {
         let mut last_cover_key = String::new();
 
         loop {
-            match rx.recv_timeout(Duration::from_millis(500)) {
+            match rx.recv_timeout(Duration::from_millis(250)) {
                 Ok(command) => run_command(&manager, command, &mut sticky_source),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -167,7 +167,7 @@ pub fn start(app: AppHandle) -> MediaHandle {
             );
             let now = Instant::now();
             let just_changed = changed != signature;
-            if just_changed || now.duration_since(last_tick) >= Duration::from_millis(500) {
+            if just_changed || now.duration_since(last_tick) >= Duration::from_millis(250) {
                 if just_changed {
                     let _ = app.emit("piko://media", &info);
                     signature = changed;
@@ -499,33 +499,17 @@ fn thumbnail_data_url(
     reader.ReadBytes(&mut bytes).ok()?;
     let _ = reader.Close();
 
-    // A browser with no artwork often hands over its own favicon or its app
-    // mark. A 16–48px icon is not a cover, and neither is a mark drawn on a
-    // transparent field: album art is opaque. Report nothing in both cases so
-    // the catalogue lookup can find the real sleeve.
-    if let Ok(img) = image::load_from_memory(&bytes) {
-        if img.width() < 64 || img.height() < 64 {
-            return None;
-        }
-        if has_transparency(&img) {
-            return None;
-        }
+    let img = image::load_from_memory(&bytes).ok()?;
+    if img.width() < 64 || img.height() < 64 || has_transparency(&img) {
+        return None;
     }
-
-    let content_type = stream
-        .ContentType()
-        .map(|value| value.to_string())
-        .unwrap_or_else(|_| "image/png".into());
-    let mime = content_type
-        .split(';')
-        .next()
-        .unwrap_or("image/png")
-        .trim()
-        .to_lowercase();
-    let mime = if mime.starts_with("image/") {
-        mime
-    } else {
-        "image/png".to_string()
+    let mime = match image::guess_format(&bytes) {
+        Ok(image::ImageFormat::Png) => "image/png",
+        Ok(image::ImageFormat::Jpeg) => "image/jpeg",
+        Ok(image::ImageFormat::WebP) => "image/webp",
+        Ok(image::ImageFormat::Gif) => "image/gif",
+        Ok(image::ImageFormat::Bmp) => "image/bmp",
+        _ => "image/png",
     };
     let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
     Some(format!("data:{mime};base64,{encoded}"))

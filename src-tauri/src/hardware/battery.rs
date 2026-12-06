@@ -83,7 +83,7 @@ pub fn start(app: AppHandle) -> BatteryHandle {
                 let _ = app.emit("piko://battery", &info);
                 previous = Some(info);
             }
-            thread::sleep(Duration::from_secs(6));
+            thread::sleep(Duration::from_secs(2));
         }
     });
 

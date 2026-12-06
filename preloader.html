@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#202022">
+<meta name="color-scheme" content="dark">
+<title>Piko Preloader</title>
+<script>
+if(window.self!==window.top)document.documentElement.classList.add('embedded');
+</script>
+<style>
+:root{--bg:#202022;--fg:#f5f5f7;--apple:cubic-bezier(.32,.72,0,1);--io:cubic-bezier(.76,0,.24,1)}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;background:#202022;cursor:pointer;overflow:hidden}
+#preloader{position:fixed;inset:0;z-index:9999;display:grid;place-items:center;background:var(--bg);
+  transition:opacity .78s var(--apple),visibility 0s .78s}
+#preloader.out{opacity:0;visibility:hidden;pointer-events:none}
+.stage{position:relative;width:min(58vw,320px);aspect-ratio:640/580}
+html.embedded .stage{width:min(30vw,180px)}
+.stage svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+#shape{fill:var(--fg)}
+#preloader.leaving .stage{animation:leave .78s var(--io) forwards}
+@keyframes leave{to{transform:scale(1.06);filter:blur(22px);opacity:0}}
+</style>
+</head>
+<body>
+
+<div id="preloader" role="status" aria-label="Loading">
+  <div class="stage">
+    <svg id="svg" viewBox="200 250 640 580"><path id="shape" d=""/></svg>
+  </div>
+</div>
+
+<script>
+window.Preloader=(()=>{
+  const LOGO="M273.500 771.107C265.060 762.382 258.136 752.588 252.800 741.700C235.758 706.921 240.395 669.178 257.033 635.250C260.667 627.840 264.317 620.247 269.142 613.500C275.077 605.201 281.273 597.019 288.202 589.500C309.435 566.460 337.650 549.333 366.500 537.793C368.508 536.990 370.464 536.006 372.500 535.278C377.400 533.525 382.542 532.313 387.500 530.755C396.357 527.971 405.407 526.431 414.500 524.615C445.947 518.333 479.609 520.052 511.214 524.214C518.309 525.149 525.464 525.950 532.500 527.220C539.868 528.551 547.162 530.337 554.500 531.765C563.178 533.454 571.892 535.135 580.500 537.202C597.705 541.334 615.893 546.055 633.500 547.850C659.022 550.453 683.936 546.689 702.183 527.132C709.377 519.421 713.541 512.483 716.804 502.500C719.118 495.422 719.307 487.156 718.287 479.833C717.371 473.259 715.295 467.057 712.218 461.167C708.078 453.244 702.308 446.411 695.500 440.635C672.805 421.381 646.043 418.975 617.500 419.925C608.667 420.219 599.863 421.417 591.100 422.514C572.508 424.843 553.903 427.764 535.500 431.342C533.488 431.733 531.515 432.335 529.500 432.708C520.820 434.314 512.160 435.965 503.500 437.752C500.854 438.298 498.132 438.577 495.500 439.153C485.502 441.343 475.516 443.628 465.500 445.703C462.521 446.320 459.473 446.660 456.500 447.319C448.818 449.021 441.132 450.828 433.500 452.679C427.561 454.118 421.474 455.009 415.500 456.282C392.855 461.109 370.453 467.472 347.500 470.853C315.778 475.526 280.572 470.207 267.978 436.167C266.072 431.015 265.250 424.976 265.036 419.500C264.193 397.974 274.486 377.438 286.869 360.500C308.113 331.442 338.368 309.789 372.500 298.519C386.827 293.789 401.443 290.425 416.500 288.916C430.688 287.494 445.066 288.064 459.303 288.063L508.951 288.061C536.408 288.059 563.866 288.087 591.324 287.995C614.103 287.918 637.010 287.161 659.500 291.415C698.326 298.759 734.511 318.825 760.744 348.500C768.950 357.783 776.121 368.530 781.849 379.500C782.697 381.124 783.318 382.867 784.151 384.500C790.093 396.151 794.374 408.741 797.193 421.500C801.251 439.868 803.150 458.681 801.771 477.500C797.359 537.729 764.514 596.495 708.500 622.818C686.036 633.374 661.900 638.813 637.500 642.745C617.814 645.918 597.811 648.055 578.500 653.166C560.136 658.026 542.700 665.253 526.500 675.238C501.201 690.831 480.420 713.205 461.109 735.500C456.003 741.395 450.974 747.475 445.500 753.041C444.339 754.222 443.049 755.290 441.918 756.500C440.726 757.775 439.713 759.218 438.528 760.500C435.701 763.556 432.521 766.252 429.500 769.104C410.472 787.067 389.921 798.234 364.000 802.480C355.993 803.791 347.569 803.865 339.500 803.126C327.959 802.068 317.089 798.730 306.500 794.178C294.234 788.905 282.793 780.713 273.500 771.107Z";
+  const el=document.getElementById('preloader'),
+        svg=document.getElementById('svg'),
+        shape=document.getElementById('shape'),
+        N=640, DUR=2800, MIN=4200, TAU=Math.PI*2;
+  let busy=false,raf=0,timers=[];
+  let morphDone=false,beginOut=null,outDone=null;
+  const HOLD=520;
+  const t=(f,ms)=>timers.push(setTimeout(f,ms));
+
+  const ns='http://www.w3.org/2000/svg';
+  const tmp=document.createElementNS(ns,'svg');
+  tmp.setAttribute('style','position:absolute;width:0;height:0;visibility:hidden');
+  const tp=document.createElementNS(ns,'path');tp.setAttribute('d',LOGO);
+  tmp.appendChild(tp);document.body.appendChild(tmp);
+  const L=tp.getTotalLength(),logo=[];
+  for(let i=0;i<N;i++){const p=tp.getPointAtLength(L*i/N);logo.push([p.x,p.y])}
+  tmp.remove();
+
+  const area=p=>{let a=0;for(let i=0;i<N;i++){const q=p[(i+1)%N];a+=p[i][0]*q[1]-q[0]*p[i][1]}return a/2};
+  const A=area(logo);
+  let cx=0,cy=0;logo.forEach(p=>{cx+=p[0];cy+=p[1]});cx/=N;cy/=N;
+  const R=Math.sqrt(Math.abs(A)/Math.PI);
+
+  const dir=A>0?1:-1;
+  const circ=[];for(let i=0;i<N;i++){const a=dir*TAU*i/N;circ.push([Math.cos(a),Math.sin(a)])}
+  let best=0,bs=1e18;
+  for(let s=0;s<N;s+=4){let e=0;
+    for(let i=0;i<N;i+=4){const l=logo[(i+s)%N],c=circ[i];
+      const dx=l[0]-(cx+c[0]*R),dy=l[1]-(cy+c[1]*R);e+=dx*dx+dy*dy}
+    if(e<bs){bs=e;best=s}}
+  const tgt=[];for(let i=0;i<N;i++)tgt.push(logo[(i+best)%N]);
+  const FINAL=(()=>{let s='';tgt.forEach((p,i)=>s+=(i?'L':'M')+p[0].toFixed(1)+' '+p[1].toFixed(1));return s+'Z'})();
+
+  const eio=x=>x<.5?4*x*x*x:1-Math.pow(-2*x+2,3)/2;
+  const eo=x=>1-Math.pow(1-x,4);
+  const cl=x=>Math.max(0,Math.min(1,x));
+
+  function frame(now,t0){
+    const u=cl((now-t0)/DUR);
+    const m=eio(cl((u-.12)/.76));
+    const bell=Math.sin(Math.PI*m);
+    const grow=.55+.45*eo(cl(u/.55));
+    const ph=(now-t0)/1000;
+    let d='';
+    for(let i=0;i<N;i++){
+      const a=dir*TAU*i/N;
+      const w=1+bell*(.10*Math.sin(3*a+ph*3.2)+.06*Math.sin(5*a-ph*2.4));
+      const r=R*grow*w;
+      const x=cx+Math.cos(a)*r, y=cy+Math.sin(a)*r;
+      const T=tgt[i];
+      d+=(i?'L':'M')+(x+(T[0]-x)*m).toFixed(1)+' '+(y+(T[1]-y)*m).toFixed(1);
+    }
+    shape.setAttribute('d',d+'Z');
+    svg.style.opacity=eo(cl(u/.25));
+    svg.style.filter='blur('+(38*Math.pow(1-eo(cl(u/.95)),1.4)).toFixed(2)+'px)';
+    if(u<1)raf=requestAnimationFrame(n=>frame(n,t0));
+    else{shape.setAttribute('d',LOGO);svg.style.filter='none';svg.style.opacity=1;
+      morphDone=true;
+      if(beginOut){const f=beginOut;beginOut=null;t(f,HOLD)}}
+  }
+
+  function play(){
+    timers.forEach(clearTimeout);timers=[];cancelAnimationFrame(raf);busy=true;
+    morphDone=false;beginOut=null;outDone=null;
+    el.classList.remove('out','leaving');
+    svg.style.opacity=0;
+    void el.offsetWidth;
+    raf=requestAnimationFrame(n=>frame(n,n));
+    if(!window.PRELOADER_MANUAL)t(done,MIN);
+  }
+
+  function done(){
+    if(!outDone)outDone=new Promise(res=>{
+      const leave=()=>{el.classList.add('leaving','out');
+        t(()=>{busy=false;res()},780)};
+      if(morphDone)t(leave,HOLD);
+      else beginOut=leave;
+    });
+    return outDone;
+  }
+  const replay=()=>{if(!busy)play()};
+  document.addEventListener('click',replay);
+  play();
+  return{done,replay};
+})();
+</script>
+</body>
+</html>

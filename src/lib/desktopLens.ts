@@ -1,62 +1,35 @@
-// The one Liquid Glass lens renderer in Piko.
-//
-// A transparent WebView cannot sample the desktop with `backdrop-filter`, so
-// the native side duplicates the pixels behind a window rectangle (DXGI
-// Desktop Duplication, or the magnifier when the window must stay in
-// screenshots) and this module paints them through the same refringent shader
-// the notch's glass uses: a rim bevel, a plano-convex dome and Cauchy
-// dispersion. Both the notch and the Desktop Clock mount their own instance,
-// which is what keeps the two materials identical instead of merely similar.
-
 import { invoke } from "@tauri-apps/api/core";
 
-export interface LensZone {
+interface LensZone {
   x: number;
   y: number;
   w: number;
   h: number;
 }
 
-export interface DesktopLensConfig {
-  /** The rounded surface the canvas belongs to. */
+interface DesktopLensConfig {
   surface: () => HTMLElement | null;
-  /** The window-relative rectangle the native side should capture. */
   zone: () => LensZone;
-  /** Class for the canvas, so each window keeps its own stacking styles. */
   canvasClass: string;
-  /** Corner radius in CSS pixels; defaults to the surface's bottom-left. */
   radius?: () => number;
-  /** True once a first desktop frame is on screen; false after stop(). */
   onFrame?: (hasFrame: boolean) => void;
-  /**
-   * Passthrough mode: paint the captured desktop exactly as it is, with no
-   * bevel, dome or darkening. The clock uses it so its canvas can be masked
-   * to the glyph ink — the mask's edge shows raw desktop (invisible against
-   * the real desktop) while the kit's tiles refract what the canvas paints
-   * under them. The notch keeps the glass shader: its whole surface is glass.
-   */
-  flat?: () => boolean;
 }
 
-export interface DesktopLens {
+interface DesktopLens {
   setVisible(visible: boolean): void;
   render(force?: boolean): void;
   destroy(): void;
   hasFrame(): boolean;
 }
 
-export interface DesktopCaptureConfig {
-  /** The window-relative rectangle the native side should capture. */
+interface DesktopCaptureConfig {
   zone: () => LensZone;
-  /** Called whenever a new desktop frame arrives (BGRA Uint8Array). */
   onPixels: (width: number, height: number, pixels: Uint8Array, zone: LensZone, seq: number) => void;
-  /** Called on every animation frame while visible. */
   onTick?: () => void;
-  /** Called when capture stops. */
   onStop?: () => void;
 }
 
-export interface DesktopCapture {
+interface DesktopCapture {
   setVisible(visible: boolean): void;
   destroy(): void;
 }
@@ -75,9 +48,6 @@ void main() {
   gl_Position = vec4(a_pos, 0.0, 1.0);
 }`;
 
-/* Same optics as a physical glass slab: a bevel band that bends hardest at the
-   rim, a plano-convex dome across the interior, and Cauchy dispersion pulling
-   R/G/B by slightly different amounts. */
 const GLASS_FRAG = `
 precision highp float;
 uniform sampler2D u_desktop;
@@ -190,12 +160,7 @@ function ensureSharedBufferChannel(): void {
   void invoke("glass_init_shared").catch(() => {});
 }
 
-/**
- * Shared desktop-capture transport (WebView2 shared ring buffer with IPC
- * fallback). Used by both the notch's full-surface lens and the Desktop Clock's
- * glyph-only Liquid Glass renderer.
- */
-export function createDesktopCapture(config: DesktopCaptureConfig): DesktopCapture {
+function createDesktopCapture(config: DesktopCaptureConfig): DesktopCapture {
   let entitled = false;
   let visible = false;
   let raf = 0;
@@ -259,7 +224,6 @@ export function createDesktopCapture(config: DesktopCaptureConfig): DesktopCaptu
       lastSeq = seq;
       config.onPixels(width, height, new Uint8Array(raw, 12, width * height * 4), zone, seq);
     } catch {
-      /* the surface closed while the frame was in flight */
     } finally {
       busy = false;
     }
@@ -272,7 +236,13 @@ export function createDesktopCapture(config: DesktopCaptureConfig): DesktopCaptu
   }
 
   function setVisible(next: boolean): void {
-    if (next === visible) return;
+    if (next === visible) {
+      if (next && isTauri && lastSeq === null) {
+        void invoke("glass_layer_set_visible", { visible: true }).catch(() => {});
+        if (!raf) raf = requestAnimationFrame(tick);
+      }
+      return;
+    }
     visible = next;
     if (next) {
       if (!isTauri) return;
@@ -310,12 +280,8 @@ export function createDesktopCapture(config: DesktopCaptureConfig): DesktopCaptu
   return { setVisible, destroy };
 }
 
-/**
- * Creates a lens for one window. Nothing runs until `setVisible(true)`; the
- * caller owns when the glass is live, so a closed panel or a solid-material
- * clock costs no frames and no capture thread.
- */
 export function createDesktopLens(config: DesktopLensConfig): DesktopLens {
+  if (isTauri) ensureSharedBufferChannel();
   let lastSeq: number | null = null;
   let hasFrame = false;
   let lastDrawnKey = "";

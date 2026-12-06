@@ -1,0 +1,8 @@
+.notch {
+  scale: var(--notch-idle-scale, 1);
+  transform-origin: top center;
+}
+
+.notch:not([data-mode="idle"]) {
+  --notch-idle-scale: 1;
+}

@@ -35,7 +35,7 @@ function thousands(value: number): string {
   return value.toLocaleString("en-US", { maximumFractionDigits: 2 });
 }
 
-/* ---------- text ---------- */
+/* text */
 
 function textCase(arg: string, mode: "upper" | "lower" | "title" | "sentence"): string {
   if (!arg.trim()) return usage("`/upper hello there`");
@@ -431,7 +431,7 @@ function lineDiff(arg: string): string {
   return `${bold(`+${added} −${removed}`)}\n\n${code(out.join("\n"))}`;
 }
 
-/* ---------- numbers ---------- */
+/* numbers */
 
 function baseConvert(arg: string): string {
   const [fromText, toText, ...rest] = words(arg);
@@ -664,7 +664,7 @@ function pinCode(arg: string): string {
   return code([...digits].map((value) => String(value % 10)).join(""));
 }
 
-/* ---------- money and measures ---------- */
+/* money and measures */
 
 function percent(arg: string): string {
   const list = numbers(arg);
@@ -808,7 +808,7 @@ function bytesTool(arg: string): string {
   return code(rows.join("\n"));
 }
 
-/* ---------- web and dev ---------- */
+/* web and dev */
 
 function ipCalc(arg: string): string {
   const match = /^\s*(\d{1,3}(?:\.\d{1,3}){3})(?:\/(\d{1,2}))?\s*$/.exec(arg);
@@ -974,7 +974,7 @@ function gradient(arg: string): string {
   return code(`background: linear-gradient(${angle}deg, ${found[0]}, ${found[1]});`);
 }
 
-/* ---------- time ---------- */
+/* time */
 
 function nowText(): string {
   const now = new Date();
@@ -1109,7 +1109,7 @@ function timezone(arg: string): string {
   }
 }
 
-/* ---------- the toolbox ---------- */
+/* the toolbox */
 
 const TOOLS: Record<string, (arg: string) => string> = {
   upper: (arg) => textCase(arg, "upper"),
@@ -1189,11 +1189,8 @@ const TOOLS: Record<string, (arg: string) => string> = {
   tz: timezone,
 };
 
-/** Runs one local tool; null when the command is not one of ours. */
 export function runLocalTool(cmd: string, arg: string): string | null {
   const name = cmd.replace(/^\//, "").toLowerCase();
   const tool = TOOLS[name];
   return tool ? tool(arg) : null;
 }
-
-export const LOCAL_TOOL_NAMES = Object.keys(TOOLS);

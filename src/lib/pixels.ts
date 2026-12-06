@@ -1,5 +1,4 @@
-// Piko's face is a 5 × 5 pixel grid. No image assets, no glow, just blocks.
-export type FacePattern = "idle" | "working" | "waiting" | "done";
+type FacePattern = "idle" | "working" | "waiting" | "done";
 
 const IDLE = [
   0, 0, 0, 0, 0,
@@ -68,7 +67,7 @@ export function createFace(el: HTMLElement, pattern: FacePattern = "idle"): void
   paintFace(el, pattern);
 }
 
-export function paintFace(el: HTMLElement, pattern: FacePattern): void {
+function paintFace(el: HTMLElement, pattern: FacePattern): void {
   el.dataset.pattern = pattern;
   el.classList.toggle("is-waiting", pattern === "waiting");
   const cells = [...el.children] as HTMLElement[];
@@ -83,10 +82,6 @@ export function paintFace(el: HTMLElement, pattern: FacePattern): void {
   cells.forEach((cell, i) => cell.classList.toggle("on", values[i] === 1));
 }
 
-/* The collapsed notch uses the 3 x 3 pixel block from the reference clips:
-   nine squares on a canvas, glowing in the agent's colour, cycling a
-   checkerboard / diagonal wave / spinner depending on what the agent is doing.
-   Same maths as the example files, scaled down to fit beside the text. */
 const stops = new WeakMap<HTMLElement, () => void>();
 const TAU = Math.PI * 2;
 const RING = [0, 1, 2, 5, 8, 7, 6, 3];
@@ -106,8 +101,6 @@ export function mountPixelBlocks(el: HTMLElement, pattern: FacePattern, customCo
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
 
-  // Touching cells: no gutters, so the block reads as one lit square. The peek
-  // shows it at this size, so the glow stays tight enough to stay crisp.
   const px = 5;
   const gap = 0;
   const glow = 4;
@@ -161,7 +154,6 @@ export function mountPixelBlocks(el: HTMLElement, pattern: FacePattern, customCo
   stops.set(el, () => cancelAnimationFrame(raf));
 }
 
-/* Drops the animation for a mark that is no longer on screen. */
 export function stopPixelBlocks(el: HTMLElement): void {
   stops.get(el)?.();
   stops.delete(el);

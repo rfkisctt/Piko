@@ -1,7 +1,3 @@
-// Public holidays, by country, fetched from date.nager.at and cached per
-// country + year. The list is intentionally a curated set of the countries
-// people actually pick in Settings; Nager covers more if we widen it later.
-
 export type Holiday = { date: string; name: string };
 
 export const HOLIDAY_COUNTRIES: { code: string; name: string }[] = [
@@ -68,10 +64,6 @@ export const HOLIDAY_COUNTRIES: { code: string; name: string }[] = [
   { code: "ET", name: "Ethiopia" },
 ];
 
-export function holidayCountryName(code: string): string {
-  return HOLIDAY_COUNTRIES.find((entry) => entry.code === code)?.name ?? code;
-}
-
 const STORE_KEY = "piko:holidays";
 
 type HolidayStore = Record<string, Holiday[]>;
@@ -91,7 +83,6 @@ function writeStore(store: HolidayStore): void {
   try {
     window.localStorage.setItem(STORE_KEY, JSON.stringify(store));
   } catch {
-    /* a full store only costs a refetch next launch */
   }
 }
 

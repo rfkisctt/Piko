@@ -1,17 +1,9 @@
-/* Local answers for Ask Piko.
-   Two things never need a model, so they answer in the same frame the user
-   presses Enter:
-   - arithmetic / a trailing "=" — a tiny parser, no eval, works offline;
-   - currency ("100 usd to idr") — one rate table per day, cached in
-     localStorage so the conversion still works with the Wi-Fi off. */
-
 const RATES_KEY = "piko:fx:rates";
 const RATES_TTL = 24 * 60 * 60 * 1000;
 const RATES_URL = "https://open.er-api.com/v6/latest/USD";
 
-export type LocalResult = {
+type LocalResult = {
   kind: "math" | "fx";
-  /** Markdown, because the transcript renders answers as markdown. */
   text: string;
 };
 
@@ -119,11 +111,6 @@ const DISPLAY: Record<string, { symbol: string; decimals: number }> = {
   PLN: { symbol: "zł ", decimals: 2 },
 };
 
-/* ---------- numbers ---------- */
-
-/* "1.234,56" is one thousand two hundred thirty four; "1,234.56" is the same
-   number written the other way round. Indonesian input wins when it is
-   ambiguous, because that is who is typing. */
 function normalizeNumbers(input: string): string {
   return input.replace(/\d[\d.,]*/g, (raw) => {
     const tidy = raw.replace(/[.,]+$/, "");
@@ -149,7 +136,6 @@ export function formatNumber(value: number): string {
   return new Intl.NumberFormat("en-US", { maximumFractionDigits: 6 }).format(value);
 }
 
-/* ---------- expression parser ---------- */
 
 type Token = { kind: "num"; value: number } | { kind: "op"; value: string } | { kind: "name"; value: string };
 
@@ -221,7 +207,6 @@ function parse(tokens: Token[]): number | null {
       if (constant !== undefined) return constant;
       const fn = FUNCTIONS[token.value];
       if (!fn) return null;
-      // Allow both sqrt 9 and sqrt(9).
       const inner = peek()?.kind === "op" && peek()?.value === "(" ? power() : unary();
       return inner === null ? null : fn(inner);
     }
@@ -290,7 +275,7 @@ function parse(tokens: Token[]): number | null {
   return result;
 }
 
-export function evaluateExpression(raw: string): number | null {
+function evaluateExpression(raw: string): number | null {
   let input = normalizeNumbers(
     raw
       .replace(/[×xX](?=\s*\d)/g, "*")
@@ -300,17 +285,12 @@ export function evaluateExpression(raw: string): number | null {
       .replace(/\bof\b/gi, "*")
       .replace(/%\s*\*/g, "*0.01*"),
   );
-  // A percent sign only means "of a hundred" when nothing numeric follows it;
-  // "100%5" stays a modulo.
   input = input.replace(/(\d+(?:\.\d+)?)\s*%(?![0-9(])/g, "($1*0.01)");
   const tokens = tokenize(input);
   if (!tokens || !tokens.some((token) => token.kind === "num")) return null;
-  // A lone number is not a question worth answering.
   if (!tokens.some((token) => token.kind === "op" || token.kind === "name")) return null;
   return parse(tokens);
 }
-
-/* ---------- currency ---------- */
 
 function currencyCode(raw: string | undefined): string | null {
   if (!raw) return null;
@@ -354,11 +334,9 @@ async function rateTable(): Promise<{ cache: RateCache; stale: boolean } | null>
     try {
       window.localStorage.setItem(RATES_KEY, JSON.stringify(fresh));
     } catch {
-      /* storage full — the fetch result is still usable this session */
     }
     return { cache: fresh, stale: false };
   } catch {
-    // Offline: yesterday's table is far better than an error.
     if (cached) return { cache: cached, stale: true };
     return null;
   }
@@ -381,8 +359,6 @@ function dayStamp(ms: number): string {
 type FxRequest = { amount: number; from: string; to: string };
 
 function parseFx(query: string): FxRequest | null {
-  // "100usd to idr", "$100 → idr", "usd to idr" all reduce
-  // to the same shape: <amount?> <code> to <code>.
   const parts = query
     .replace(/[=?]+$/g, "")
     .replace(/^(convert|berapa|brp|hitung)\s+/i, "")
@@ -400,15 +376,11 @@ function parseFx(query: string): FxRequest | null {
   const coded = left.find((part) => !/^-?\d/.test(part));
   if (numeric && left.length > 2) return null;
   const amount = numeric ? Number(normalizeNumbers(numeric)) : 1;
-  // No source currency written means the number is dollars, the usual way a
-  // price is typed ("100 to idr").
   const from = currencyCode(coded ?? "usd");
   const to = currencyCode(targetRaw);
   if (!Number.isFinite(amount) || !from || !to) return null;
   return { amount, from, to };
 }
-
-/* ---------- entry point ---------- */
 
 export async function localAnswer(query: string): Promise<LocalResult | null> {
   const q = query.trim();
@@ -443,7 +415,6 @@ export async function localAnswer(query: string): Promise<LocalResult | null> {
     };
   }
 
-  // Everything that looks like a sum, with or without the trailing "=".
   const body = q.replace(/[=\s]+$/, "");
   if (!body || !/\d/.test(body) || !/[+\-*/^%]|\b(sqrt|abs|round|floor|ceil|sin|cos|tan|log|ln|exp)\b|pi\b/i.test(body)) {
     return null;

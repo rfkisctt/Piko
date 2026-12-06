@@ -30,21 +30,25 @@ let payload: AuraPayload = {
   status: "working",
 };
 let enabled = true;
+let lastAuraPaint = "";
 
 function paint(): void {
   // The payload's own hex wins; the preference is only the fallback for a
   // payload that arrived before main.ts sent its colour.
   const accents = auraAccent(readPrefs());
   const color = /^#?[\da-f]{6}$/i.test(payload.color) ? payload.color : accents.color;
-  // On the document root, so the glow and the painted agent cursor share it.
-  document.documentElement.style.setProperty("--aura-rgb", hexToRgbTriplet(color));
-  aura.dataset.state = payload.status || "working";
-  aura.classList.toggle("is-off", !enabled || !payload.active);
-  document.title = payload.agent ? `${payload.agent} · Piko aura` : "Piko Agent Aura";
+  const status = payload.status || "working";
+  const isOff = !enabled || !payload.active;
+  const key = `${isOff ? 0 : 1}|${color}|${status}|${payload.agent}`;
+  if (key !== lastAuraPaint) {
+    lastAuraPaint = key;
+    document.documentElement.style.setProperty("--aura-rgb", hexToRgbTriplet(color));
+    aura.dataset.state = status;
+    aura.classList.toggle("is-off", isOff);
+    document.title = payload.agent ? `${payload.agent} · Piko aura` : "Piko Agent Aura";
+  }
   paintCursor();
 }
-
-/* ── agent cursor ───────────────────────────────────────────────────── */
 
 type CursorPayload = {
   active?: boolean;
@@ -71,9 +75,6 @@ let cursorFrame = 0;
 let lastFrame = 0;
 const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
-/* The same damped spring the smooth-cursor build uses: a stiff spring with
-   fixed sub-steps stays stable at any refresh rate, and a moving target simply
-   redirects the velocity instead of starting a new animation. */
 const STIFFNESS = 1400;
 const DAMPING = 70;
 const FIXED = 1 / 360;
@@ -92,8 +93,6 @@ function spring(now: number): void {
     pointerY += velocityY * h;
   }
   cursor.style.transform = `translate3d(${pointerX}px, ${pointerY}px, 0)`;
-  // The trail is the same point with a CSS transition, so it lags behind the
-  // spring instead of needing a second simulation.
   if (cursorTrail) cursorTrail.style.transform = `translate3d(${pointerX}px, ${pointerY}px, 0)`;
   cursorFrame = requestAnimationFrame(spring);
 }
@@ -126,9 +125,6 @@ function paintCursor(): void {
   cursor.dataset.active = active ? "true" : "false";
   cursor.dataset.status = status;
 
-  // A click or key press restarts the ripple, but only for a new event: the
-  // 1.5s state poll must not replay it. The key covers position, label and
-  // status, so two clicks on the same spot still read as two events.
   const paintKey = `${cursorPayload.x}|${cursorPayload.y}|${cursorPayload.label}|${status}`;
   if (
     active &&
@@ -145,8 +141,6 @@ function paintCursor(): void {
   }
   lastPaintKey = paintKey;
 
-  // The pill is fixed text in the markup: just "Piko".
-
   if (!active) {
     if (cursorFrame) cancelAnimationFrame(cursorFrame);
     cursorFrame = 0;
@@ -159,18 +153,10 @@ function paintCursor(): void {
   const y = typeof cursorPayload.y === "number" ? cursorPayload.y : null;
   if (x !== null && y !== null) {
     moveCursor(x * window.innerWidth, y * window.innerHeight, firstShow);
-    // Flip the pill to the arrow's left near the right edge so it never
-    // disappears off screen.
     cursor.dataset.edge = x > 0.82 ? "left" : "right";
   }
-
-  // No morph, no ripple — just the arrow. The status is kept for the aura
-  // window's own state, not for the pointer.
 }
 
-/* The browser preview has no desktop behind the window and no Rust to push
-   state, so `?demo=blue&state=waiting` fakes both. It is stripped from the
-   native window, whose URL never carries a query. */
 if (params.has("demo")) {
   document.body.classList.add("demo");
   const accent = auraAccent({
@@ -205,16 +191,12 @@ function boot(): void {
   if (!isTauri || params.has("demo")) return;
 
   function mergeCursorPayload(incoming: CursorPayload): void {
-    // Status updates like "Reading the UI" send x/y as null; keep the last
-    // known coordinates so the cursor stays resting where it last acted.
     const next: CursorPayload = { ...cursorPayload, ...incoming };
     if (typeof incoming.x !== "number") next.x = cursorPayload.x ?? null;
     if (typeof incoming.y !== "number") next.y = cursorPayload.y ?? null;
     cursorPayload = next;
   }
 
-  // The first payload can land before this page exists, so ask for the state
-  // Rust is holding as well as subscribing to the next one.
   const refresh = async (): Promise<void> => {
     try {
       const state = await invoke<AuraPayload | null>("agent_aura_state");
@@ -223,7 +205,6 @@ function boot(): void {
         paint();
       }
     } catch {
-      /* the app is closing; nothing to paint */
     }
     try {
       const pointer = await invoke<CursorPayload | null>("agent_cursor_state");
@@ -232,7 +213,6 @@ function boot(): void {
         paintCursor();
       }
     } catch {
-      /* the cursor is presentation only; the glow still works without it */
     }
   };
   void refresh();
@@ -247,10 +227,6 @@ function boot(): void {
     paintCursor();
   });
 
-  // A hidden WebView2 throttles its page, so the event Rust emitted while the
-  // window was still hidden can arrive before the listener exists. Becoming
-  // visible is the reliable moment to ask for the current state, and the slow
-  // poll keeps a missed event from leaving the wrong colour on screen.
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") void refresh();
   });

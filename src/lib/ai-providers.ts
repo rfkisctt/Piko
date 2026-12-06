@@ -1,19 +1,9 @@
-// The AI provider roster shared by the settings window and the notch.
-//
-// The live catalogue comes from models.dev — the same public model list
-// OpenCode reads — so every provider exposes all of its models, not a hand
-// written sample. This module keeps the provider identities, the API base
-// URLs we call, and a small offline fallback for when the catalogue cannot be
-// reached (first run without internet, or the browser demo).
-
 export type AiModel = { value: string; label: string; free?: boolean };
 
-export type AiProviderMeta = {
+type AiProviderMeta = {
   id: string;
   name: string;
-  /** OpenAI-compatible base URL. Gemini and Claude use their native shape. */
   endpoint: string;
-  /** The environment variable the provider uses for its key. */
   env?: string;
 };
 
@@ -46,8 +36,7 @@ export const AI_PROVIDERS_META: AiProviderMeta[] = [
   { id: "ollama", name: "Ollama (local)", endpoint: "http://localhost:11434/v1" },
 ];
 
-/** Old preference values keep working after the switch to catalogue ids. */
-export const AI_PROVIDER_ALIASES: Record<string, string> = {
+const AI_PROVIDER_ALIASES: Record<string, string> = {
   gemini: "google",
   claude: "anthropic",
   grok: "xai",
@@ -76,42 +65,24 @@ export function isLocalProvider(id: string): boolean {
   return normalizeProviderId(id) === "lmstudio" || normalizeProviderId(id) === "ollama";
 }
 
-/**
- * models.dev only tracks pay-as-you-go prices, so a provider's free plan is
- * invisible there: every Gemini Flash model has a per-token price, yet Google
- * AI Studio serves those same models at no cost inside its rate limits. This
- * table is the missing half — the models a free API key can actually call.
- *
- * Only standing free plans belong here. One-off trial credits do not: they run
- * out, and a badge that lies is worse than no badge.
- */
-export const AI_FREE_TIER: Record<string, RegExp> = {
-  // AI Studio free tier: Flash / Flash-Lite and the open Gemma models. Pro,
-  // image, TTS, Live and embedding models are billed.
+const AI_FREE_TIER: Record<string, RegExp> = {
   google: /^gemini-(\d+(\.\d+)?-)?flash(-lite)?(-latest)?$|^gemma-/i,
-  // Groq and Cerebras meter every model by request, not by token, on their
-  // free plan.
   groq: /./,
   cerebras: /./,
-  // Mistral's Experiment plan is free (rate limited) for La Plateforme.
   mistral: /./,
 };
 
-/** True when the model is usable without paying, either at $0 per token or on
- *  a provider's free plan. */
 export function isFreeModel(provider: string, model: string, zeroCost?: boolean): boolean {
   if (zeroCost) return true;
   const pattern = AI_FREE_TIER[normalizeProviderId(provider)];
   return pattern ? pattern.test(model) : false;
 }
 
-/** The newest model we know for a provider, used when a saved id goes stale. */
 export function defaultModelFor(id: string): string {
   const key = normalizeProviderId(id);
   return AI_FALLBACK_MODELS[key]?.[0]?.value ?? "";
 }
 
-/** A small, hand-checked slice so the dropdown is never empty offline. */
 export const AI_FALLBACK_MODELS: Record<string, AiModel[]> = {
   google: [
     { value: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen" },

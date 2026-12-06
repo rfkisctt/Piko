@@ -1,0 +1,6 @@
+diff --git a/node_modules/@zakisheriff/liquid-glass/dist/index.mjs b/node_modules/@zakisheriff/liquid-glass/dist/index.mjs
+--- a/node_modules/@zakisheriff/liquid-glass/dist/index.mjs
++++ b/node_modules/@zakisheriff/liquid-glass/dist/index.mjs
+@@ -2556,1 +2556,1 @@
+-var SETTLE = springFrom(0.36, 0.68);
++var SETTLE = springFrom(0.36, 1);

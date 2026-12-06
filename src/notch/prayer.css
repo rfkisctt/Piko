@@ -1,0 +1,84 @@
+.page-prayer{container:prayer / inline-size;padding:32px 16px 0}
+.prayer-view{position:relative;display:flex;flex-direction:column;height:100%;min-width:0}
+.prayer-head{position:absolute;top:0;right:2px;z-index:2;display:flex;gap:3px;opacity:0;transition:opacity .16s ease}
+.prayer-head:hover,.prayer-head:focus-within{opacity:1}
+.prayer-refresh,.prayer-settings{display:grid;place-items:center;flex:0 0 22px;width:22px;height:22px;border-radius:50%;color:#92949a;transition:background .18s ease,color .18s ease,transform .18s ease}
+.prayer-refresh:hover,.prayer-refresh:focus-visible,.prayer-settings:hover,.prayer-settings:focus-visible{background:#ffffff12;color:#f1f1f3}
+.prayer-refresh:active,.prayer-settings:active{transform:scale(.92)}
+.prayer-refresh svg{width:14px;height:14px}
+.prayer-settings svg{width:15px;height:15px}
+.prayer-main{display:grid;grid-template-columns:42px minmax(125px,.84fr) minmax(0,1.16fr);align-items:center;gap:18px;flex:1;min-height:0}
+.prayer-faith-icon{display:grid;place-items:center;width:42px;height:42px;border-radius:50%;background:#2b2b2e;box-shadow:inset 0 0 0 1px #ffffff0f;color:#ededf0}
+.prayer-faith-icon svg{display:block;width:25px;height:25px}
+.prayer-faith-icon-glyph{display:block}
+.prayer-next{min-width:0}
+.prayer-next-copy{display:flex;flex-direction:column;gap:3px;min-width:0}
+.prayer-next-kicker{overflow:hidden;color:#85868c;font-size:8px;font-weight:650;letter-spacing:.13em;line-height:1;text-overflow:ellipsis;text-transform:uppercase;white-space:nowrap}
+.prayer-next-name{overflow:hidden;color:#f4f4f5;font-size:22px;font-weight:660;letter-spacing:-.045em;line-height:1.04;text-overflow:ellipsis;white-space:nowrap}
+.prayer-next-meta{display:flex;align-items:center;gap:8px;min-width:0;white-space:nowrap}
+.prayer-next-at{color:#f2f2f3;font-size:16px;font-weight:650;font-variant-numeric:tabular-nums}
+.prayer-location{display:-webkit-box;max-width:100%;overflow:hidden;color:#92949a;font-size:9px;font-weight:520;line-height:1.2;overflow-wrap:anywhere;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2}
+.prayer-countdown{display:flex;align-items:center;gap:4px;padding:3px 7px;border-radius:14px;background:#ffffff12;color:#c5c6ca;font-size:9px;font-weight:600;font-variant-numeric:tabular-nums}
+.prayer-countdown[hidden]{display:none}
+.prayer-countdown svg{width:13px;height:13px;flex:none}
+.prayer-countdown #prayer-countdown{color:#e0e0e2}
+.prayer-timeline{position:relative;align-self:center;width:100%;height:74px;min-width:0}
+.prayer-timeline-line{position:absolute;inset:0 0 auto;width:100%;height:30px;overflow:visible}
+.prayer-timeline-line path{fill:none;stroke:#54555a;stroke-width:1.25;stroke-linecap:round;vector-effect:non-scaling-stroke}
+.prayer-times{position:absolute;inset:0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));min-width:0}
+.prayer-time{position:relative;min-width:0;text-align:center}
+.prayer-time-dot{position:absolute;top:var(--node-y);left:50%;width:6px;height:6px;border-radius:50%;background:#75767b;transform:translate(-50%,-50%);transition:background-color .24s ease,box-shadow .24s ease,transform .24s ease}
+.prayer-time-name,.prayer-time-value{position:absolute;left:0;width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.prayer-time-name{top:40px;color:#8d8e94;font-size:10.5px;font-weight:560;letter-spacing:.01em}
+.prayer-time-value{top:57px;color:#c9cacd;font-size:11px;font-weight:600;font-variant-numeric:tabular-nums}
+.prayer-timeline.is-empty .prayer-timeline-line{display:none}
+.prayer-times-empty{position:absolute;top:40px;right:0;left:0;color:#a6a7ac;font-size:10px;line-height:1.35;text-align:center}
+.prayer-time[aria-current="true"] .prayer-time-dot{background:radial-gradient(circle at 50% 35%,#fff9e9 0%,#ffe4a8 55%,#eec575 100%);box-shadow:0 0 0 1px #f6d79a3d,0 0 0 4px #f6d79a1a,0 2px 10px #f1c66a4d;transform:translate(-50%,-50%) scale(1.15)}
+.prayer-time[aria-current="true"] .prayer-time-name{color:#e7e7ea}
+.prayer-time[aria-current="true"] .prayer-time-value{color:#fff}
+.prayer-foot{display:flex;align-items:center;gap:14px;flex:0 0 auto;height:24px;margin-top:4px;padding-top:6px;color:#8b8c92;font-size:9px;font-weight:560;letter-spacing:.01em;white-space:nowrap}
+.prayer-foot[hidden]{display:none}
+.prayer-daylight-item{display:flex;align-items:center;gap:4px;min-width:0}
+.prayer-daylight-item svg{width:11px;height:11px;flex:none;color:#9b9ca2}
+.prayer-daylight-key{color:#8b8c92}
+.prayer-daylight-time{margin-left:1px;color:#d2d3d6;font-weight:620;font-variant-numeric:tabular-nums}
+.prayer-daylight-len{margin-left:auto;color:#87888e;font-variant-numeric:tabular-nums}
+.prayer-error{position:absolute;right:0;bottom:0;left:0;z-index:3;padding:4px 8px;border-radius:7px;background:#2d2222;color:#ffaaa3;font-size:9px;line-height:1.35}
+.prayer-view.is-loading:not(:has(.prayer-time)) .prayer-timeline-line{visibility:hidden}
+.prayer-view.is-loading:not(:has(.prayer-time)) .prayer-next-name{width:80px;border-radius:5px;background:#ffffff12;color:transparent}
+.prayer-view.is-loading:not(:has(.prayer-time)) .prayer-countdown{width:54px;color:transparent}
+.prayer-view.is-loading:not(:has(.prayer-time)) .prayer-countdown>*{visibility:hidden}
+@keyframes prayerRefreshSpin{to{transform:rotate(360deg)}}
+@keyframes prayerSkeleton{to{opacity:.42}}
+@media(prefers-reduced-motion:no-preference){
+  .prayer-refresh.is-loading svg{animation:prayerRefreshSpin .8s linear infinite}
+  .prayer-view.is-loading:not(:has(.prayer-time)) .prayer-next-name{animation:prayerSkeleton 1.1s ease-in-out infinite alternate}
+}
+@container prayer (inline-size < 500px){
+  .prayer-main{grid-template-columns:40px minmax(124px,.84fr) minmax(0,1.16fr);gap:14px}
+  .prayer-faith-icon{width:40px;height:40px}
+  .prayer-faith-icon svg{width:23px;height:23px}
+  .prayer-next-name{font-size:19px}
+  .prayer-next-at{font-size:13px}
+  .prayer-next-meta{gap:5px}
+  .prayer-countdown{gap:3px;padding:2px 5px;font-size:8px}
+  .prayer-time-name{font-size:10px}
+  .prayer-time-value{font-size:10.5px}
+  .prayer-foot{gap:10px;font-size:8.5px}
+}
+@container prayer (inline-size < 410px){
+  .prayer-main{grid-template-columns:36px minmax(96px,.78fr) minmax(0,1.22fr);gap:10px}
+  .prayer-faith-icon{width:36px;height:36px}
+  .prayer-faith-icon svg{width:21px;height:21px}
+  .prayer-next-name{font-size:17px}
+  .prayer-next-meta{flex-wrap:wrap;white-space:normal}
+  .prayer-time-name{font-size:9px}
+  .prayer-time-value{font-size:9.5px}
+  .prayer-daylight-key{display:none}
+}
+@media(prefers-reduced-motion:reduce){
+  .prayer-time-dot{transition:background-color .18s ease,box-shadow .18s ease}
+  .prayer-refresh,.prayer-settings{transition:none}
+}
+.reduce-motion .prayer-refresh.is-loading svg,.reduce-motion .prayer-view.is-loading:not(:has(.prayer-time)) .prayer-next-name{animation:none}
+.reduce-motion .prayer-time-dot{transition:none}

@@ -1,16 +1,8 @@
-// One accelerator format for every place a shortcut is stored, matched or
-// drawn: lowercase tokens joined with `+`, modifiers first in a fixed order
-// (`ctrl`, `alt`, `shift`, `win`) and the key last. Settings writes it, the
-// notch and the OCR overlay match keystrokes against it, and the Rust poller
-// parses the same string for the two shortcuts that have to work while another
-// app owns the keyboard.
-
-export type Hotkey = {
+type Hotkey = {
   ctrl: boolean;
   alt: boolean;
   shift: boolean;
   win: boolean;
-  /** Normalised key name: a letter, a digit, `f1`…`f24`, or a named key. */
   key: string;
 };
 
@@ -19,7 +11,6 @@ type HotkeyEvent = Pick<
   "key" | "code" | "ctrlKey" | "altKey" | "shiftKey" | "metaKey"
 >;
 
-/** Physical key names, so the shortcut keeps working on any layout. */
 const CODE_KEYS: Record<string, string> = {
   Space: "space",
   Tab: "tab",
@@ -106,13 +97,10 @@ function normaliseKey(token: string): string {
   return ALIASES[key] ?? key;
 }
 
-/** `ctrl+shift+space` → its parts, or null when there is no key in it. */
 export function parseHotkey(value: string | null | undefined): Hotkey | null {
   if (!value) return null;
   const raw = String(value).trim().toLowerCase();
   if (!raw) return null;
-  // Old preferences joined the tokens with dashes; the canonical form uses
-  // plus signs, and no key name contains either.
   const parts = (raw.includes("+") ? raw.split("+") : raw.split("-")).filter(Boolean);
   const hotkey: Hotkey = { ctrl: false, alt: false, shift: false, win: false, key: "" };
   for (const part of parts) {
@@ -126,14 +114,12 @@ export function parseHotkey(value: string | null | undefined): Hotkey | null {
   return hotkey.key ? hotkey : null;
 }
 
-/** The key a keyboard event stands for, in the same names `parseHotkey` reads. */
 export function keyFromEvent(event: HotkeyEvent): string | null {
   const code = event.code || "";
   if (CODE_KEYS[code]) return CODE_KEYS[code];
   if (code.startsWith("Key")) return code.slice(3).toLowerCase();
   if (code.startsWith("Digit")) return code.slice(5);
   if (/^F\d{1,2}$/.test(code)) return code.toLowerCase();
-  // Events synthesised by a test (or an older browser) carry only `key`.
   const key = normaliseKey(event.key || "");
   if (!key || key === "unidentified") return null;
   if (key.length === 1 || /^f\d{1,2}$/.test(key)) return key;
@@ -152,20 +138,6 @@ export function hotkeyMatches(event: HotkeyEvent, value: string | null | undefin
   );
 }
 
-/** What a recording session stores: null while only a modifier is held. */
-export function hotkeyFromEvent(event: HotkeyEvent): string | null {
-  const key = keyFromEvent(event);
-  if (!key) return null;
-  const { ctrlKey: ctrl, altKey: alt, shiftKey: shift, metaKey: win } = event;
-  // A bare letter would eat typing everywhere, so a recording has to bring a
-  // modifier — a function key is the one exception, it types nothing.
-  if (!ctrl && !alt && !shift && !win && !/^f\d{1,2}$/.test(key)) return null;
-  return [ctrl && "ctrl", alt && "alt", shift && "shift", win && "win", key]
-    .filter(Boolean)
-    .join("+");
-}
-
-/** The chips a row draws, e.g. `["Ctrl", "Alt", "A"]`. */
 export function hotkeyChips(value: string | null | undefined): string[] {
   const hotkey = parseHotkey(value);
   if (!hotkey) return ["—"];
@@ -178,7 +150,6 @@ export function hotkeyChips(value: string | null | undefined): string[] {
   return chips;
 }
 
-/** The stored form of a shortcut: `canonicalHotkey("ctrl-space", "")`. */
 export function canonicalHotkey(value: string | null | undefined, fallback = ""): string {
   const hotkey = parseHotkey(value);
   if (!hotkey) return fallback;
@@ -191,9 +162,5 @@ export function canonicalHotkey(value: string | null | undefined, fallback = "")
   ]
     .filter(Boolean)
     .join("+");
-}
-
-export function hotkeyLabel(value: string | null | undefined): string {
-  return hotkeyChips(value).join(" + ");
 }
 

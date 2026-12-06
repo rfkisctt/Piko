@@ -1,14 +1,3 @@
-// Live web tools for Piko AI.
-//
-// Every provider gets the same tools, because none of this depends on the
-// model API: Piko fetches the live data itself and hands the result to the
-// model as context. No API keys, no provider-side function calling.
-//
-//   fetch_page  — read a URL as text
-//   weather     — current conditions + a short forecast (Open-Meteo)
-//   finance     — stocks, crypto and currency rates
-//   news        — Google News RSS headlines
-
 use serde_json::Value;
 use std::time::Duration;
 
@@ -27,9 +16,6 @@ fn collapse(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Remove a whole `<script>…</script>` / `<style>…</style>` block. The ASCII
-/// lower-case copy keeps byte offsets identical, so slicing the original is
-/// always valid even when the page contains non-ASCII text.
 fn remove_block(html: &str, tag: &str) -> String {
     let lower = html.to_ascii_lowercase();
     let open = format!("<{tag}");
@@ -85,9 +71,6 @@ fn looks_html(content_type: &str, body: &str) -> bool {
         || body.trim_start().starts_with("<html")
 }
 
-/// A typed address is taken at face value: "google.com" and
-/// "rfkisctt.my.id/blog" are filled in with https instead of being rejected,
-/// because nobody wants to type a scheme to read a page.
 pub fn normalize_target(input: &str) -> Result<String, String> {
     let raw = input
         .trim()
@@ -121,7 +104,6 @@ pub fn normalize_target(input: &str) -> Result<String, String> {
     Ok(format!("https://{raw}"))
 }
 
-/// Read any page and return readable text. JSON and plain text come back as-is.
 pub async fn fetch_page(url: &str) -> Result<String, String> {
     let target = normalize_target(url)?;
     let target = target.as_str();
@@ -161,7 +143,7 @@ pub async fn fetch_page(url: &str) -> Result<String, String> {
     }
 }
 
-/* ---------- weather ---------- */
+/* weather */
 
 fn weather_text(code: i64) -> &'static str {
     match code {
@@ -196,9 +178,6 @@ fn ip_coords(value: &Value) -> Option<(f64, f64)> {
     Some((value["latitude"].as_f64()?, value["longitude"].as_f64()?))
 }
 
-/// Where this device is, worked out from its own network address: no location
-/// permission, no Windows location service, nothing to turn on. Three providers
-/// are tried in turn because one of them can rate-limit or misread a region.
 async fn place_from_ip(http: &reqwest::Client) -> Option<(f64, f64, String, String)> {
     if let Some(value) = ip_lookup(http, "https://ipwho.is/").await {
         if value["success"].as_bool() != Some(false) {
@@ -363,7 +342,7 @@ pub async fn weather(location: &str) -> Result<String, String> {
     Ok(out)
 }
 
-/* ---------- finance ---------- */
+/* finance */
 
 const COINS: &[(&str, &str)] = &[
     ("bitcoin", "bitcoin"),
@@ -483,7 +462,6 @@ fn tickers(query: &str) -> Vec<String> {
             found.push((*symbol).to_string());
         }
     }
-    // Explicit uppercase tickers: BBCA, AAPL, ^JKSE, BBCA.JK.
     for word in query.split(|ch: char| ch.is_whitespace() || ch == ',' || ch == '?') {
         let cleaned = word.trim_matches(|ch: char| ch == '"' || ch == '\'' || ch == '(' || ch == ')');
         let valid = cleaned.len() >= 2
@@ -618,7 +596,6 @@ pub async fn finance(query: &str) -> Result<String, String> {
             if let Some(line) = yahoo_quote(&http, symbol).await {
                 sections.push(line);
             } else if symbol.len() == 4 && symbol.chars().all(|ch| ch.is_ascii_uppercase()) {
-                // Indonesian listings live behind the .JK suffix on Yahoo.
                 if let Some(line) = yahoo_quote(&http, &format!("{symbol}.JK")).await {
                     sections.push(line);
                 }
@@ -642,7 +619,7 @@ pub async fn finance(query: &str) -> Result<String, String> {
     ))
 }
 
-/* ---------- news ---------- */
+/* news */
 
 fn rss_tag(item: &str, tag: &str) -> String {
     let open = format!("<{tag}>");

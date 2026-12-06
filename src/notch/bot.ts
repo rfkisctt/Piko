@@ -1,20 +1,9 @@
-// The Ask Piko character: a small lit blob with two eyes.
-//
-// Ported to Canvas2D from Isle's assistant (gnome-extension/src/bot.js,
-// GPL-3.0-or-later, © 2026 zickrian), whose shapes and expressions are after
-// bloub (MIT, © 2026 Jérémy Perret, github.com/jeremy-prt/bloub). Isle paints
-// it with Cairo; the geometry, the palettes, the expressions, the gestures and
-// the status forms below are the same, drawn with Canvas2D so it can live in
-// the notch at 20px.
-
-/** Each shape is its radius at this many angles round the centre, so any two morph by blending radii. */
 const SAMPLES = 64;
 const ANGLES = Array.from({ length: SAMPLES }, (_, i) => (i / SAMPLES) * 2 * Math.PI);
 const COS = ANGLES.map(Math.cos);
 const SIN = ANGLES.map(Math.sin);
 
-/** Three calm colours, violet to blue to cyan: the island's light with the white bot. */
-export const CLASSIC_GLOW: [number, number, number][] = [
+const CLASSIC_GLOW: [number, number, number][] = [
   [0.56, 0.4, 1],
   [0.27, 0.56, 1],
   [0.22, 0.84, 0.96],
@@ -22,13 +11,11 @@ export const CLASSIC_GLOW: [number, number, number][] = [
 
 type Radii = Float64Array;
 
-/** Scales `radii` so the farthest reaches `peak`. */
 const normalize = (radii: number[], peak = 1): Radii => {
   const most = Math.max(...radii);
   return Float64Array.from(radii, (r) => (r * peak) / most);
 };
 
-/** The farthest point along each angle that any of `circles` reaches: bumps without path booleans. */
 function unionOfCircles(circles: { x: number; y: number; r: number }[]): number[] {
   return ANGLES.map((_, i) =>
     Math.max(
@@ -42,7 +29,6 @@ function unionOfCircles(circles: { x: number; y: number; r: number }[]): number[
   );
 }
 
-/** Where a ray from the centre at each angle leaves the closed polygon `points`. */
 function fromPolygon(points: [number, number][]): number[] {
   return ANGLES.map((_, k) => {
     let best = 0;
@@ -61,7 +47,6 @@ function fromPolygon(points: [number, number][]): number[] {
   });
 }
 
-/** The outline round two circles: the big one's arc, then the small one's. */
 function hullOfCircles(x1: number, y1: number, r1: number, x2: number, y2: number, r2: number) {
   const base = Math.atan2(y2 - y1, x2 - x1);
   const spread = Math.acos(
@@ -79,7 +64,6 @@ function hullOfCircles(x1: number, y1: number, r1: number, x2: number, y2: numbe
   return points;
 }
 
-/** A regular polygon `radius` across, its corners rounded by `round`: each edge pushed out by a disc. */
 function roundedPolygon(sides: number, radius: number, round: number, turn = 0) {
   const points: [number, number][] = [];
   for (let i = 0; i < sides; i++) {
@@ -95,7 +79,6 @@ function roundedPolygon(sides: number, radius: number, round: number, turn = 0) 
   return points;
 }
 
-/** A ghost: round on top, straight sides, three soft scallops along the bottom. */
 function ghost() {
   const points: [number, number][] = [];
   for (let i = 0; i <= 32; i++) {
@@ -109,7 +92,6 @@ function ghost() {
   return points;
 }
 
-/** The shapes to pick from, in order. */
 export const SHAPES = {
   circle: { label: "Circle", radii: new Float64Array(SAMPLES).fill(1) },
   pebble: {
@@ -141,7 +123,6 @@ export const SHAPES = {
 
 export type BotShape = keyof typeof SHAPES;
 
-/** Where the eyes sit on each shape (down, in body radii) and how big, so they stay well inside it. */
 const EYE_FIT: Partial<Record<BotShape, { y: number; size: number }>> = {
   cloud: { y: 0.1, size: 1 },
   drop: { y: 0.2, size: 0.9 },
@@ -151,17 +132,13 @@ const EYE_FIT: Partial<Record<BotShape, { y: number; size: number }>> = {
 
 type RGB = [number, number, number];
 
-/** '#rrggbb' to RGB in 0..1. */
 const hex = (value: string): RGB =>
   [1, 3, 5].map((i) => parseInt(value.slice(i, i + 2), 16) / 255) as RGB;
 
-/** `a` moved towards `b` by `t`. */
 const mix = (a: RGB, b: RGB, t: number): RGB => a.map((v, i) => v + (b[i] - v) * t) as RGB;
 
-/** Perceived brightness (Rec. 709 weights). */
 const luminance = ([r, g, b]: RGB): number => 0.2126 * r + 0.7152 * g + 0.0722 * b;
 
-/** Colours to pick from: the body, and the three colours it glows with. */
 export const COLORS = {
   cloud: { label: "Cloud", body: "#f5f5f8", glow: CLASSIC_GLOW },
   ink: { label: "Ink", body: "#2a2a33", glow: ["#7f8cff", "#b9c2ff", "#5fb4ff"] },
@@ -176,17 +153,15 @@ export const COLORS = {
   graphite: { label: "Graphite", body: "#8f909c", glow: ["#a0a8c0", "#d6dae6", "#7d8bb0"] },
 };
 
-export type BotColor = keyof typeof COLORS;
+export type BotColor = keyof typeof COLORS | `#${string}`;
 
 const rgb = (colour: string | RGB): RGB => (typeof colour === "string" ? hex(colour) : colour);
 
-/** Three glow colours around `base`: its hue and its two neighbours, bright enough to light the edge. */
 function glowAround(base: RGB): RGB[] {
   const [r, g, b] = base;
   const most = Math.max(r, g, b);
   const least = Math.min(r, g, b);
   if (most - least < 0.08) return CLASSIC_GLOW;
-  // A turn of the colour wheel, done on the RGB cube's grey axis.
   const turn = (degrees: number): RGB => {
     const a = (degrees * Math.PI) / 180;
     const c = Math.cos(a);
@@ -205,7 +180,7 @@ function glowAround(base: RGB): RGB[] {
   return [turn(-28), turn(0), turn(30)];
 }
 
-export interface BotPalette {
+interface BotPalette {
   base: RGB;
   light: RGB;
   shade: RGB;
@@ -214,7 +189,6 @@ export interface BotPalette {
   dark: boolean;
 }
 
-/** How the bot looks: its body's shades, its eyes, its glow. */
 export function paletteFor(color: BotColor | string = "cloud", glow: "match" | "classic" | string = "classic"): BotPalette {
   const preset = (COLORS as Record<string, { body: string; glow: (string | RGB)[] } | undefined>)[color];
   const base = preset
@@ -230,7 +204,6 @@ export function paletteFor(color: BotColor | string = "cloud", glow: "match" | "
   else glowColors = preset ? preset.glow.map(rgb) : glowAround(base);
   return {
     base,
-    // Lit from the top left: a lighter side, and a shade that keeps the colour.
     light: mix(base, [1, 1, 1], dark ? 0.22 : 0.55),
     shade: light ? [0.74, 0.76, 0.84] : mix(base, [0, 0, 0.04], dark ? 0.35 : 0.3),
     eyes: dark ? [0.96, 0.96, 0.98] : [0.07, 0.07, 0.09],
@@ -247,13 +220,11 @@ interface Eye {
   curve: number;
 }
 
-/** Two matching eyes, the second's tilt mirrored. */
 const pair = (w: number, h: number, tilt = 0, open = 1, curve = 0): Eye[] => [
   { w, h, tilt, open, curve },
   { w, h, tilt: -tilt, open, curve },
 ];
 
-/** The head's turn and how far apart the eyes sit (degrees); each eye's shape. */
 const EXPRESSIONS = {
   attentive: { yaw: 3, pitch: 4, roll: 0, split: 16, eyes: pair(0.22, 0.44) },
   surprised: { yaw: 0, pitch: -2, roll: 0, split: 17.5, eyes: pair(0.32, 0.5) },
@@ -277,7 +248,6 @@ const EXPRESSIONS = {
 
 type Expression = (typeof EXPRESSIONS)[keyof typeof EXPRESSIONS];
 
-/** A deep copy, so morphing never changes the presets. */
 const copyExpression = ({ eyes, ...turn }: Expression): Expression => ({
   ...turn,
   eyes: eyes.map((eye) => ({ ...eye })),
@@ -295,7 +265,6 @@ interface Turn {
   squash: number;
 }
 
-/** Moves made on cue, each lasting `length` seconds: a yes, a no, a little hop. */
 const GESTURES = {
   nod: {
     length: 0.7,
@@ -310,24 +279,20 @@ const GESTURES = {
     move: (t: number, out: Turn) => {
       const up = Math.max(0, Math.sin((Math.PI * t) / 0.36));
       out.lift += t < 0.36 ? up : 0;
-      // Landing: squashed a moment, then back.
       out.squash += t >= 0.36 ? 0.09 * Math.sin((Math.PI * (t - 0.36)) / 0.24) : -0.05 * up;
     },
   },
 };
 
-export type BotGesture = keyof typeof GESTURES;
+type BotGesture = keyof typeof GESTURES;
 
-/** The head's radius and the eyes' ball and unit, as parts of the drawing's size. */
 const HEAD = 15 / 36;
 const EYE_BALL = 17.3 / 15;
 const EYE_UNIT = 20.3 / 15;
 const LOOK_TURN = { yaw: 12, pitch: 10 };
 const MAX_TURN = { yaw: 20, pitch: 16 };
-/** How much the eyes narrow and tilt as the head turns (0 flat, 1 a ball's). */
 const FORESHORTEN = 0.3;
 const EYE_ROLL = 0.4;
-/** How fast (per second) a new expression and a new shape take over. */
 const MORPH_RATE = 10;
 const BLINK_S = 0.18;
 const BLINK_CLOSING = 0.45;
@@ -339,12 +304,9 @@ const READ_S = 2.4;
 const HEARD_PAUSE_S = 0.5;
 const RAD = Math.PI / 180;
 
-/** Forms whose eyes go where the form says, not to the pointer. */
-const OWN_GAZE = new Set<BotForm>(["thinking", "searching", "running", "asking", "error", "confused"]);
-/** How long a working form may look at its own work before the pointer wins. */
+const OWN_GAZE = new Set<BotForm>(["thinking", "searching", "running", "error", "confused"]);
 const OWN_GAZE_S = 1.4;
 
-/** What the bot is doing. Each new form pops in behind a blink. */
 export type BotForm =
   | "listening"
   | "typing"
@@ -358,10 +320,8 @@ export type BotForm =
   | "error";
 
 const clamp = (value: number, limit = 1): number => Math.max(-limit, Math.min(limit, value));
-/** 0 to 1, a little past 1 before it settles. */
 const easeOutBack = (x: number): number => 1 + 2.2 * (x - 1) ** 3 + 1.2 * (x - 1) ** 2;
 
-/** Turns `u` towards `v` by `angle` (radians), and `v` along: one rotation of two axes, in place. */
 function rotate(u: Float64Array, v: Float64Array, angle: number): void {
   const c = Math.cos(angle);
   const s = Math.sin(angle);
@@ -404,9 +364,7 @@ export function pointerLookAtScreen(
   });
 }
 
-/** The character's life: where it looks, its expression, blinks, gestures and shape, moved on by `step`
- *  and drawn by `paint`. Shaped after Isle's Bot; it allocates nothing per frame. */
-export class Bot {
+class Bot {
   palette: BotPalette;
 
   time = 0;
@@ -440,7 +398,6 @@ export class Bot {
   private _nextGlance = 0;
   private _lookAt = -10;
   private _blinkAt = -1;
-  // The assistant stays still: no idle blink and no blink on a form change.
   private _nextBlink = Infinity;
   private _surpriseAt = -SURPRISE_S;
   private _heard = false;
@@ -464,29 +421,20 @@ export class Bot {
     return this._form;
   }
 
-  /**
-   * Whether the form decides where it looks rather than the pointer. Its own
-   * gaze only holds for a beat: a turn that takes ten seconds must not leave
-   * the character staring at nothing while the pointer moves around it.
-   */
   get looksOnItsOwn(): boolean {
     const own = OWN_GAZE.has(this._form) && this.time - this._formAt < OWN_GAZE_S;
     return own || this._reading(this.time);
   }
 
-  /** Reading its answer along, once it has smiled at you. */
   private _reading(time: number): boolean {
     const since = time - this._formAt;
     return this._form === "reply" && since > SMILE_S && since < SMILE_S + READ_S;
   }
 
-  /** A new body colour. The next frame is drawn with it, so Settings can show
-   *  the choice on the character itself. */
   setPalette(palette: BotPalette): void {
     this.palette = palette;
   }
 
-  /** A new shape, morphed to; a blink hides the change. */
   setShape(shape: BotShape): void {
     const goal = SHAPES[shape]?.radii ?? SHAPES.circle.radii;
     if (goal === this._goalRadii) return;
@@ -495,7 +443,6 @@ export class Bot {
     this.blink();
   }
 
-  /** Any of the forms above; the face changes quietly, without a blink or hop. */
   setForm(form: BotForm): void {
     if (form === this._form) return;
     this._form = form;
@@ -508,17 +455,13 @@ export class Bot {
     this._gestureAt = this.time;
   }
 
-  /** Never blinks on its own: for a still copy, drawn once. */
   holdEyes(): void {
     this._nextBlink = Infinity;
   }
 
-  /** Kept for call sites; the assistant no longer blinks. */
   blink(): void {
-    // Intentionally still.
   }
 
-  /** Moves it on to `time` (s). `look` is where to look, x and y in -1..1, or null to look about on its own. */
   step(time: number, look: { x: number; y: number } | null, level = 0): void {
     const dt = Math.min(0.1, Math.max(0, time - this._last));
     this._last = this.time = time;
@@ -526,14 +469,12 @@ export class Bot {
     if (look) this._lookAt = time;
     const target = look && !this.looksOnItsOwn ? look : this._target(time);
 
-    // Tiny flicks now and then, as eyes do even when they rest on something.
     if (time >= this._jitter.next) {
       this._jitter.x = (Math.random() * 2 - 1) * 0.05;
       this._jitter.y = (Math.random() * 2 - 1) * 0.04;
       this._jitter.next = time + 0.35 + Math.random() * 0.6;
     }
 
-    // Quick to turn, a touch past, then settled: a saccade, on a spring.
     if (Number.isFinite(target.x) && Number.isFinite(target.y)) {
       const gaze = this._gaze;
       const { stiffness, damping } = SACCADE;
@@ -571,7 +512,6 @@ export class Bot {
 
     if (time >= this._nextBlink) {
       this._blinkAt = time;
-      // Now and then a double blink; slow and far apart when sleepy.
       const sleepy = shape.eyes[0].open < 0.7;
       this._nextBlink =
         time + (sleepy ? 3.5 + Math.random() * 3 : Math.random() < 0.18 ? 0.26 : 1.9 + Math.random() * 2.7);
@@ -579,7 +519,6 @@ export class Bot {
     if (this._gesture && time - this._gestureAt > this._gesture.length) this._gesture = null;
   }
 
-  /** Listening: perks up at the first word, bounces with each syllable, and nods once when you pause. */
   private _hear(time: number, dt: number, level: number): void {
     if (this._form !== "listening") {
       this._speaking = 0;
@@ -599,7 +538,6 @@ export class Bot {
     }
   }
 
-  /** The expression for the form at `time`. */
   private _expressionAt(time: number): keyof typeof EXPRESSIONS {
     const since = time - this._formAt;
     const idle = time - Math.max(this._formAt, this._lookAt, this._voiceAt) > SLEEPY_S;
@@ -625,20 +563,15 @@ export class Bot {
     }
   }
 
-  /** Where the eyes look on their own, for the form at `time` (one object, reused). */
   private _target(time: number): { x: number; y: number } {
     const out = this._glance;
     switch (this._form) {
-      // Thinking and confused look where their expression turns the head, swaying a little.
       case "thinking":
         return this._set(0.3 * Math.sin(time * 1.3), -0.15);
-      // Reading along, line after line: a sweep left to right, then back.
       case "searching":
         return this._set(0.9 * Math.sin(time * 2.2), 0.15 + 0.1 * Math.sin(time * 0.7));
-      // Waiting on you: at the buttons below, glancing back now and then.
       case "asking":
         return this._set(Math.sin(time * 0.5) > 0.85 ? 0 : 0.55, Math.sin(time * 0.5) > 0.85 ? 0 : 0.55);
-      // Following the work: slowly along, as if watching lines go by.
       case "running":
         return this._set(0.25 * Math.sin(time * 0.9), 0.35);
       case "typing":
@@ -648,7 +581,6 @@ export class Bot {
       case "confused":
         return this._set(0.12 * Math.sin(time * 1.6), 0);
     }
-    // Its answer, line by line: along the first, back, along the second.
     if (this._reading(time)) {
       const at = ((time - this._formAt - SMILE_S) / READ_S) * 2;
       const line = Math.min(1, Math.floor(at));
@@ -663,14 +595,12 @@ export class Bot {
     return out;
   }
 
-  /** One reused target object, so looking about allocates nothing. */
   private _set(x: number, y: number): { x: number; y: number } {
     this._targetOut.x = x;
     this._targetOut.y = y;
     return this._targetOut;
   }
 
-  /** Draws it `size` pixels square at the context's origin (its top left). */
   paint(ctx: CanvasRenderingContext2D, size: number): void {
     const radius = size * HEAD;
     const since = this.time - this._formAt;
@@ -682,7 +612,6 @@ export class Bot {
 
     turn.lift = 0;
     turn.squash = 0;
-    // The expression's turn, plus where it looks, leaning in as you speak, and a slow sway as if it breathed.
     turn.yaw =
       shape.yaw + gx * LOOK_TURN.yaw + 2.2 * Math.sin(t / 11.3 + 0.4) + 0.7 * Math.sin(t / 3.7 + 2.1);
     turn.pitch =
@@ -707,7 +636,6 @@ export class Bot {
     ctx.restore();
   }
 
-  /** Traces the body's outline, `radius` big, round the origin: a smooth curve through its radii. */
   private _trace(ctx: CanvasRenderingContext2D, radius: number): void {
     const p = this._points;
     for (let i = 0; i < SAMPLES; i++) {
@@ -733,8 +661,6 @@ export class Bot {
     ctx.closePath();
   }
 
-  /** A soft, lit body: light from the top left, a shade round the far side, a glint, and the glow
-   *  caught along its bottom edge. */
   private _paintBody(ctx: CanvasRenderingContext2D, radius: number): void {
     const { light, base, shade, glow, dark } = this.palette;
     this._trace(ctx, radius);
@@ -754,7 +680,6 @@ export class Bot {
 
     ctx.save();
     ctx.clip();
-    // The glow's light on its lower edge, and a rim of light round a dark body so it reads on black.
     const caught = ctx.createLinearGradient(0, 0.35 * radius, 0, 1.15 * radius);
     caught.addColorStop(0, rgba(glow[1], 0));
     caught.addColorStop(1, rgba(glow[1], dark ? 0.55 : 0.32));
@@ -785,7 +710,6 @@ export class Bot {
     ctx.stroke();
   }
 
-  /** The eyes, placed on a ball turned with the head, narrowing as they turn away. */
   private _paintEyes(ctx: CanvasRenderingContext2D, radius: number, turn: Turn): void {
     const { forward, across, up } = this._head;
     forward.fill(0);
@@ -819,8 +743,6 @@ export class Bot {
     }
   }
 
-  /** One eye of `eye`'s shape lying on the head (turned, foreshortened); it squashes shut to blink,
-   *  and a smiling eye is an arc. */
   private _eye(
     ctx: CanvasRenderingContext2D,
     x: number,
@@ -845,14 +767,12 @@ export class Bot {
 
     ctx.save();
     ctx.translate(x, y);
-    // Upright, but for a little of the head's roll; a touch narrower as it turns, never bent.
     ctx.rotate(angle * EYE_ROLL);
     const across1 = Math.hypot(across[0], across[1]);
     const up1 = Math.abs(-Math.sin(angle) * up[0] + Math.cos(angle) * up[1]);
     ctx.scale(1 - FORESHORTEN * (1 - across1), 1 - FORESHORTEN * (1 - up1));
     ctx.rotate(eye.tilt * RAD);
 
-    // Sleepy or set on something: an upper lid down over the eye, its bottom still round.
     const open = Math.max(0.12, Math.min(1, eye.open));
     if (open < 0.99) {
       ctx.beginPath();
@@ -861,7 +781,6 @@ export class Bot {
     }
 
     ctx.fillStyle = colour;
-    // A capsule and a smiling arc cross-fade as `curve` runs 0 → 1.
     const capsule = 1 - eye.curve;
     if (capsule > 0.02 && w > 0.05) {
       const rr = Math.min(w, h) / 2;
@@ -872,7 +791,6 @@ export class Bot {
       ctx.fill();
     }
     if (eye.curve > 0.02) {
-      // ^ : a thick arc, its ends rounded, rising from where the eye's bottom was.
       const arc = w / 2;
       ctx.globalAlpha = eye.curve;
       ctx.strokeStyle = colour;
@@ -897,12 +815,10 @@ export interface BotView {
     windowOrigin: { x: number; y: number },
     scaleFactor: number,
   ): void;
-  /** Runs the clock only while the surface is on screen: a hidden bot costs nothing. */
   setActive(active: boolean): void;
   destroy(): void;
 }
 
-/** Mounts a bot on a canvas: sized in CSS pixels, drawn at the device's ratio, alive while active. */
 export function mountBot(
   canvas: HTMLCanvasElement,
   {
@@ -931,13 +847,10 @@ export function mountBot(
     pointerLook = pointerLookAt(event.clientX, event.clientY, canvas.getBoundingClientRect());
   };
 
-  /** One frame, drawn now: a surface that opens while the window is occluded still
-   *  shows the character instead of an empty square. */
   const paintNow = (now = performance.now()): void => {
     if (!ctx || stopped) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, size, size);
-    // Never step backwards: a settled pose may already be ahead of the wall clock.
     bot.step(Math.max(bot.time, (now - start) / 1000), pointerLook);
     bot.paint(ctx, size);
   };
@@ -958,14 +871,11 @@ export function mountBot(
     raf = 0;
   };
 
-  // A surface that never activates (a still tile in Settings) still has to show
-  // the character, so the first frame is drawn here rather than on `setActive`.
   paintNow();
 
   return {
     setForm(next) {
       bot.setForm(next);
-      // A form that arrives while the surface is hidden still has to look right when it comes back.
       if (!active) {
         for (let t = 1 / 30; t <= 0.7; t += 1 / 30) bot.step(bot.time + t, null);
         paintNow();
@@ -974,15 +884,12 @@ export function mountBot(
     },
     setShape(next) {
       bot.setShape(next);
-      // A still copy morphs in one go, so the new shape is on screen without
-      // waiting for the surface to become active.
       if (!active) for (let t = 1 / 30; t <= 0.7; t += 1 / 30) bot.step(bot.time + t, null);
       paintNow();
       run();
     },
     setPalette(next) {
       bot.setPalette(next);
-      // A still copy has to repaint for the new colour to be visible at all.
       if (!active) for (let t = 1 / 30; t <= 0.7; t += 1 / 30) bot.step(bot.time + t, null);
       paintNow();
       run();
